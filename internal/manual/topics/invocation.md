@@ -1,5 +1,5 @@
 <!-- Generated from `chore:manual` comments. Do not edit; run `chore manual`. -->
-<!-- sources: internal/cli/cli.go:41 -->
+<!-- sources: internal/cli/cli.go:42 -->
 ---
 title: Running tasks
 summary: how a command line is read, and where the task name ends
@@ -28,6 +28,14 @@ With no task named, `chore` lists what is available — the same answer as
 `chore <task> --help` describes that task and **runs nothing**. It works in
 either position: `chore --help up` and `chore up --help` are the same
 question.
+
+## Dotted task addresses
+
+Use dots in place of colons on the command line, for example
+`chore db.backup.run` for `chore db:backup:run`. This works for included
+project tasks and machine-wide tasks. An exact project task name wins.
+Otherwise, the matching address with the most colon separators wins. If
+matches tie, chore prints their explicit spellings so you can choose.
 
 ## Wrapping a command: `passthrough: true`
 

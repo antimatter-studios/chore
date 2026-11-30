@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -66,6 +67,14 @@ var BuildDate = ""
 // `chore <task> --help` describes that task and **runs nothing**. It works in
 // either position: `chore --help up` and `chore up --help` are the same
 // question.
+//
+// ## Dotted task addresses
+//
+// Use dots in place of colons on the command line, for example
+// `chore db.backup.run` for `chore db:backup:run`. This works for included
+// project tasks and machine-wide tasks. An exact project task name wins.
+// Otherwise, the matching address with the most colon separators wins. If
+// matches tie, chore prints their explicit spellings so you can choose.
 //
 // ## Wrapping a command: `passthrough: true`
 //
@@ -173,6 +182,8 @@ const usage = `chore — run tasks from a chores.yml
 
 usage:
   chore [flags] <task> [args...] [-- extra]
+
+  Dotted task addresses work for project and global tasks, e.g. chore db.backup.
 
 flags:
   -C, --dir DIR     change to DIR before looking for the Taskfile
@@ -316,6 +327,20 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		errUI.Errorf("%v", err)
 		return 1
 	}
+	if len(rest) > 0 && !opts.list {
+		name := rest[0]
+		if _, exact := project.Tasks[name]; !exact && strings.Contains(name, ".") && !strings.Contains(name, ":") {
+			matches := dottedProjectAddresses(project, name)
+			switch len(matches) {
+			case 0:
+			case 1:
+				rest[0] = matches[0]
+			default:
+				errUI.Errorf("ambiguous task address %q; use one of: %s", name, strings.Join(matches, ", "))
+				return 1
+			}
+		}
+	}
 	// Every global file, on every run: a project task can depend on
 	// `global:ssh:unlock` or travel `route: global:homelab:pi`.
 	if globals == nil {
@@ -330,6 +355,27 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 
 	return runProject(project, rest, opts, stdout, stderr, out, errUI)
+}
+
+func dottedProjectAddresses(project *chorefile.Project, input string) []string {
+	var matches []string
+	bestDepth := 0
+	for address := range project.Tasks {
+		if strings.ReplaceAll(address, ":", ".") != input {
+			continue
+		}
+		depth := strings.Count(address, ":")
+		if depth < bestDepth {
+			continue
+		}
+		if depth > bestDepth {
+			matches = matches[:0]
+			bestDepth = depth
+		}
+		matches = append(matches, address)
+	}
+	slices.Sort(matches)
+	return matches
 }
 
 // runProject is THE task invocation path: a project's tasks and a global file's
