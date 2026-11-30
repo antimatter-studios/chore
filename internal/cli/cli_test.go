@@ -1894,3 +1894,48 @@ func TestAProjectsOwnHelpTaskWins(t *testing.T) {
 		t.Errorf("a task named help must win over the manual:\n%s", got.stdout)
 	}
 }
+
+func TestDottedProjectAddress(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"chores.yml": `includes:
+  a:
+    taskfile: nested.yml
+tasks:
+  overview:summary:
+    cmd: echo summary
+  a.literal:
+    cmd: echo exact
+  a:x.y:z:
+    cmd: echo first
+  a:x:y.z:
+    cmd: echo second
+`,
+		"nested.yml": `tasks:
+  b:c:
+    cmd: echo included
+  b.c:
+    cmd: echo less-specific
+  literal:
+    cmd: echo namespaced
+`,
+	})
+	for _, tc := range []struct{ name, output string }{
+		{"overview.summary", "summary"},
+		{"a.b.c", "included"},
+		{"a:b.c", "less-specific"},
+		{"a.literal", "exact"},
+	} {
+		got := runMain(t, dir, tc.name)
+		checkCode(t, got, 0)
+		if strings.TrimSpace(got.stdout) != tc.output {
+			t.Errorf("%s output = %q, want %q", tc.name, got.stdout, tc.output)
+		}
+	}
+	got := runMain(t, dir, "a.x.y.z")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "ambiguous task address", "a:x.y:z", "a:x:y.z")
+
+	got = runMain(t, dir, "a.b.c", "--help")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "chore a:b:c")
+}

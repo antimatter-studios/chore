@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.24.0
+
+- Dotted CLI addresses now work for project tasks and namespaced includes.
+  Exact project names take precedence. If the most specific matches tie,
+  chore prints their explicit colon addresses.
+
 ## v0.23.0
 
 - **`quote`, a template function: a value as one shell word.** A value spliced
