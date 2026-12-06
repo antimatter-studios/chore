@@ -1721,6 +1721,22 @@ func (r *Runner) taskDir(t *chorefile.Task, scope *tmpl.Scope) (string, error) {
 	return dir, nil
 }
 
+// setEnv replaces any binding of name, so the value given here is the one the
+// script sees. Appending alone leaves two entries and the program keeps the
+// first: a `CHORE=` in the environment that started chore reached the script as
+// empty, which is how `chore test` lost the marker its own test checks. Every
+// layer above the process environment is meant to WIN, so each one replaces.
+func setEnv(env []string, name, value string) []string {
+	prefix := name + "="
+	out := env[:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, prefix) {
+			out = append(out, kv)
+		}
+	}
+	return append(out, prefix+value)
+}
+
 // shell builds a shell whose environment carries the resolved variables, so a
 // script can use $VAR as well as {{.VAR}} — the target project relies on that
 // for things like `>$OUTPUT`.
@@ -1731,32 +1747,47 @@ func (r *Runner) taskDir(t *chorefile.Task, scope *tmpl.Scope) (string, error) {
 // mean remembering it at each of them, and the one forgotten is a hang the
 // handler is then told nothing about.
 func (r *Runner) shell(ctx context.Context, dir string, scope *tmpl.Scope) shell.Shell {
-	// Identify the runner, so a Taskfile can tell which one is executing it. The
-	// concrete need: guards written to catch Task's "CLI variables do not reach
-	// dotenv" trap must not fire here, where the trap does not exist and the
-	// invocation they reject is the correct one.
-	env := append(os.Environ(), "CHORE=1")
-	// CHORE_BIN is THIS binary's path, so a task that has to drive another project
-	// recurses with the runner it was launched with. Without it a task shells out to
-	// whatever `chore` is first on PATH — the Homebrew build while you are testing a
-	// local one, which is how a fix appears not to work.
+	// The declaration layers, highest last, so a later one wins — and Declared,
+	// not All: All includes the process environment again, so every variable the
+	// shell that started chore carried was exported a second time, arriving
+	// AFTER chore's own values. That is how `CHORE=` in the invoking shell
+	// reached the script as empty while chore believed it had said `1`.
+	env := os.Environ()
+	for k, v := range scope.Declared() {
+		if chorefile.IsName(k) {
+			env = setEnv(env, k, v)
+		}
+	}
+	// Last, so what an `exports:` task set outranks the value this task's scope
+	// captured before that task ran.
+	for _, kv := range r.exportedEnv() {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			env = setEnv(env, k, v)
+		}
+	}
+	// Last of all, because these are chore's own identity rather than a variable
+	// a task declared: CHORE=… in a taskfile must not change what is running
+	// it, and setEnv replaces rather than appends, so a value the invoking
+	// shell carried cannot shadow it.
+	//
+	// CHORE_BIN is THIS binary's path, so a task that has to drive another
+	// project recurses with the runner it was launched with. Without it a task
+	// shells out to whatever `chore` is first on PATH — the Homebrew build while
+	// you are testing a local one, which is how a fix appears not to work.
 	if exe, err := os.Executable(); err == nil {
-		env = append(env, "CHORE_BIN="+exe)
+		env = setEnv(env, "CHORE_BIN", exe)
 	}
 	// CHORE_HELD is which concurrency groups this task is already inside, so a
 	// chore that a task STARTS does not queue behind the chore that started it.
 	// See concurrency.go, "a task never waits for itself".
 	if groups := heldList(heldIn(ctx)); groups != "" {
-		env = append(env, "CHORE_HELD="+groups)
+		env = setEnv(env, "CHORE_HELD", groups)
 	}
-	for k, v := range scope.All() {
-		if chorefile.IsName(k) {
-			env = append(env, k+"="+v)
-		}
-	}
-	// Last, so what an `exports:` task set outranks the value this task's scope
-	// captured before that task ran.
-	env = append(env, r.exportedEnv()...)
+	// Identify the runner, so a Taskfile can tell which one is executing it. The
+	// concrete need: guards written to catch Task's "CLI variables do not reach
+	// dotenv" trap must not fire here, where the trap does not exist and the
+	// invocation they reject is the correct one.
+	env = setEnv(env, "CHORE", "1")
 	sh := shell.Shell{Dir: dir, Env: env, Out: r.output(ctx), Err: r.errorOutput(ctx)}
 	// A task under a `timeout:` — its own, or an ancestor's, since a hang is
 	// usually in a dep rather than in the coordinator — has every script it

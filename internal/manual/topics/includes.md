@@ -16,6 +16,8 @@ includes:
     vars: {IP: '{{.POSTGRES_IP}}'}
     optional: true
     inherit: false              # the default
+    alias: mon                  # `chore mon.up` runs `monitoring:prometheus:up`
+    parent: work                # `work:monitoring:…`, not `monitoring:…`
 ```
 
 Tasks arrive namespaced: `monitoring:prometheus:up`.
@@ -39,5 +41,19 @@ is the bleed this format is known for.
 
 `optional: true` tolerates the file being absent. `flatten: true` drops the
 namespace prefix.
+
+`alias:` is a second name for this include's group, so `mon.up` reaches
+`monitoring:prometheus:up`. It is declared on the include and not in the
+included file, because the include is where the group is NAMED: one file
+included twice is two groups, and a name in the file would name both. Aliases
+stack, because each one names a group in the tree: with the global root
+aliased `g` in `config.yaml`, `global.agents` is `g.a`.
+
+`parent:` nests this include's group under another group's address instead of
+the including file's, so groups can be stacked where they are used rather than
+only in a directory: `parent: work` on `monitoring` gives
+`work:monitoring:…`. A project may not name `global:` here — that would let a
+cloned repository add a task to the machine's own tree, which is what
+`--register` is for.
 
 A `lifecycle:` block in an included file is IGNORED. Only the root file's runs.

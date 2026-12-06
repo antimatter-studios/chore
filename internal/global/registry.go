@@ -38,6 +38,9 @@ type config struct {
 	Version string                  `yaml:"version"`
 	Config  map[string]any          `yaml:"config"`
 	Global  map[string]registration `yaml:"global"`
+	// Alias is a second name for the global root itself, so `g.a` can mean
+	// `global.agents`: the root is a group, and this is where it is named.
+	Alias string `yaml:"alias"`
 }
 
 // registration is one group's source. `dir:` is not accepted yet: a group name
@@ -74,20 +77,11 @@ func AttachRegistry(set *Set) error {
 	if set.Registered == nil {
 		set.Registered = map[string]State{}
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("reading %s: %w", path, err)
+	cfg, err := readConfig()
+	if err != nil || cfg == nil {
+		return err
 	}
-
-	var cfg config
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("%s: %w", path, err)
-	}
+	set.Alias = cfg.Alias
 
 	base := filepath.Dir(path)
 	for _, name := range slices.Sorted(maps.Keys(cfg.Global)) {
@@ -96,6 +90,39 @@ func AttachRegistry(set *Set) error {
 		}
 	}
 	return nil
+}
+
+// RootAlias is the config's `alias:` — a second name for the global root, so
+// `g.a` can mean `global.agents`. Read on its own, without loading any group,
+// because the command line needs it before it knows what is installed.
+func RootAlias() (string, error) {
+	cfg, err := readConfig()
+	if err != nil || cfg == nil {
+		return "", err
+	}
+	return cfg.Alias, nil
+}
+
+// readConfig is config.yaml as a struct, or nil when there is none.
+func readConfig() (*config, error) {
+	path, err := ConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	var cfg config
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &cfg, nil
 }
 
 func (s *Set) attach(configPath, base, name string, reg registration) error {
@@ -126,21 +153,9 @@ func (s *Set) attach(configPath, base, name string, reg registration) error {
 	return nil
 }
 
-// checkName keeps a REGISTERED group's name to one segment. It says nothing
-// about a task name, which may contain both `:` and `.` as it always has. A dot
-// in a registry name would read as a nested address, and the two would be
-// impossible to tell apart; nesting is what `parent:` is for.
-func checkName(name string) error {
-	switch {
-	case name == "":
-		return errors.New("has no name")
-	case strings.ContainsAny(name, ":\t "):
-		return errors.New("may not contain a colon, a space, or a tab")
-	case strings.Contains(name, "."):
-		return errors.New("may not contain a dot — a dot separates an address, so a group name is one segment")
-	}
-	return nil
-}
+// checkName keeps a registered group's name to one segment. See
+// chorefile.CheckGroupName: a task name is untouched.
+func checkName(name string) error { return chorefile.CheckGroupName(name) }
 
 // problem turns a read failure into a word, so a listing stays one line.
 func problem(err error) string {

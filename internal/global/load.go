@@ -144,6 +144,10 @@ type Set struct {
 	// A registered file is somebody else's, so failing to load is a state to
 	// show rather than a reason to take every task on the machine away.
 	Registered map[string]State
+	// Alias is the config's `alias:` — a second name for this root group, so
+	// `g.a` can mean `global.agents`. Set by AttachRegistry, and empty when
+	// the config does not name one.
+	Alias string
 }
 
 // Load reads every file in dir. A missing directory is not an error — having
