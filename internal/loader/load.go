@@ -232,6 +232,20 @@ func load(req request) ([]entry, error) {
 	// parent's scope and are resolved there. Merging them here is what made
 	// '{{.POSTGRES_IP}}' render empty — the name it refers to exists in the file
 	// that wrote the mapping, not in this one.
+	// Two includes of one file claiming the same alias are siblings with one
+	// spelling between them, so it is refused where it is written. Which one won
+	// would otherwise depend on the order the map happened to be read in.
+	aliases := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(f.Includes)) {
+		inc := f.Includes[name]
+		if inc == nil || inc.Alias == "" {
+			continue
+		}
+		if other, dup := aliases[inc.Alias]; dup {
+			return nil, fmt.Errorf("%s: includes %q and %q both have the alias %q — one name for one group", req.path, other, name, inc.Alias)
+		}
+		aliases[inc.Alias] = name
+	}
 	f.IncludeVars = req.vars
 	f.Parent = req.parent
 	f.Inherit = req.inherit

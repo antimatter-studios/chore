@@ -174,3 +174,30 @@ func TestTheRootAliasAndAGroupAliasStack(t *testing.T) {
 	checkCode(t, got, 0)
 	checkContains(t, got, "stdout", got.stdout, "global tasks")
 }
+
+// Two includes of one file claiming the same alias are siblings with one
+// spelling between them, so it is refused where it is written: which one won
+// would otherwise depend on the order a map happened to be read in.
+func TestTwoIncludesWithOneAliasAreRefused(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"chores.yml": "includes:\n  a:\n    taskfile: nested.yml\n    alias: d\n  b:\n    taskfile: nested.yml\n    alias: d\n",
+		"nested.yml": "tasks:\n  run:\n    cmd: echo nope\n",
+	})
+
+	got := runMain(t, dir, "--list")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "both have the alias", `"d"`)
+}
+
+// The same rule across the machine's files: they are all children of the one
+// global root, so two aliases there are siblings too.
+func TestTwoGlobalFilesWithOneAliasAreRefused(t *testing.T) {
+	installGlobal(t, map[string]string{
+		"agents.yaml": "alias: a\ntasks:\n  next:\n    cmd: echo a\n",
+		"ssh.yaml":    "alias: a\ntasks:\n  unlock:\n    cmd: echo b\n",
+	})
+
+	got := runMain(t, t.TempDir(), "global")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "both have the alias", `"a"`)
+}
