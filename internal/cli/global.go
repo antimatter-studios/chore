@@ -2,7 +2,6 @@ package cli
 
 import (
 	"io"
-	"slices"
 	"strings"
 
 	"github.com/antimatter-studios/chore/internal/chorefile"
@@ -17,48 +16,33 @@ var globalDirOverride string
 // dialerOverride lets a test route tasks through its own ssh server and agent.
 var dialerOverride *global.Dialer
 
+// effectiveGlobalDir is the directory global tasks are read from: the override a
+// test sets, or the XDG location. Register checks the same one the loader uses,
+// so a name cannot pass registration and then collide at load.
+func effectiveGlobalDir() (string, error) {
+	if globalDirOverride != "" {
+		return globalDirOverride, nil
+	}
+	return global.Dir()
+}
+
 // loadGlobals reads every file in global.d. Called for EVERY run, project or
 // global, so anything declared there can be named from anywhere.
 func loadGlobals() (*global.Set, error) {
-	dir := globalDirOverride
-	if dir == "" {
-		d, err := global.Dir()
-		if err != nil {
-			return nil, err
-		}
-		dir = d
+	dir, err := effectiveGlobalDir()
+	if err != nil {
+		return nil, err
 	}
-	return global.Load(dir)
-}
-
-func dottedGlobalAddresses(set *global.Set, input string) []string {
-	if input == "global." {
-		return []string{chorefile.GlobalPrefix}
+	set, err := global.Load(dir)
+	if err != nil {
+		return nil, err
 	}
-	var matches []string
-	bestDepth := 0
-	addMatch := func(address string) {
-		if strings.ReplaceAll(address, ":", ".") != input {
-			return
-		}
-		depth := strings.Count(address, ":")
-		if depth < bestDepth {
-			return
-		}
-		if depth > bestDepth {
-			matches = matches[:0]
-			bestDepth = depth
-		}
-		matches = append(matches, address)
+	// Registered groups are somebody else's files: one that cannot be loaded is
+	// a state to show, not a reason to take every task on the machine away.
+	if err := global.AttachRegistry(set); err != nil {
+		return nil, err
 	}
-	for namespace, project := range set.Namespaces {
-		addMatch(chorefile.GlobalPrefix + namespace + ":")
-		for address := range project.Tasks {
-			addMatch(address)
-		}
-	}
-	slices.Sort(matches)
-	return matches
+	return set, nil
 }
 
 // globalMain answers everything under `global:`. The prefix only says which

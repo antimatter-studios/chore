@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -194,6 +193,8 @@ flags:
   -v, --verbose     print each command before it runs
       --no-color    plain output, no colour (also: NO_COLOR, or a non-terminal)
   -y, --yes         answer every confirm: with yes (also: CHORE_YES=1)
+      --register <f> register a taskfile as global.<name>, with --as <name>
+      --unregister <n>  remove a registered group
   -h, --help        this text
       --version     print the version
 
@@ -269,6 +270,13 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	// `--register` and `--unregister` edit the machine's config.yaml. They are
+	// not tasks — a project must not be able to add itself — so they are handled
+	// before any taskfile is looked for, and they work from any directory.
+	if opts.register != "" || opts.unregister != "" {
+		return manageRegistry(out, errUI, opts)
+	}
+
 	// `chore help [topic]` reads the built-in manual, and does so BEFORE a
 	// taskfile is required: the manual describes chore, not this project, and
 	// someone reading `chore help hooks` to find out how to write a lifecycle
@@ -294,21 +302,69 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 
 	var globals *global.Set
-	if len(rest) > 0 && strings.HasPrefix(rest[0], "global.") {
+	if len(rest) > 0 && (rest[0] == "global" || strings.HasPrefix(rest[0], "global.")) {
 		var err error
 		globals, err = loadGlobals()
 		if err != nil {
 			errUI.Errorf("%v", err)
 			return 1
 		}
-		matches := dottedGlobalAddresses(globals, rest[0])
-		if len(matches) > 0 && !projectDefines(rest[0], opts.file) {
-			if len(matches) > 1 {
-				errUI.Errorf("ambiguous global address %q; use one of: %s", rest[0], strings.Join(matches, ", "))
+		// `chore global` and `chore global.` both ask what is installed: the
+		// global root is a group, not a task in one.
+		if rest[0] == "global" || rest[0] == "global." {
+			globals.ListNamespaces(out.Writer())
+			return 0
+		}
+		tasks := globalTasks(globals)
+		r := resolveName(tasks, globalGroups(globals), rest[0])
+		switch {
+		case len(r.ambiguous) > 0:
+			errUI.Errorf("ambiguous global address %q; use one of: %s", rest[0], strings.Join(r.ambiguous, ", "))
+			return 1
+		case r.task != "":
+			if projectDefines(rest[0], opts.file) {
+				// The project's own task with this exact spelling wins, as an
+				// exact task name always does — but the global one still exists
+				// and is now unreachable from here, so say so.
+				errUI.Warnf("%q is a task in this project and also the global task %s — ran the project's task", rest[0], r.task)
+				break
+			}
+			rest[0] = r.task
+			if r.shadowed != "" {
+				errUI.Warnf("%q is both a task and the group %s: — ran the task; `chore %s.` lists the group", rest[0], r.shadowed, rest[0])
+			}
+			return globalMain(stdout, stderr, out, errUI, rest, opts, globals)
+		case r.group != "":
+			if projectDefines(rest[0], opts.file) {
+				errUI.Warnf("%q is a task in this project and also the group %s: — ran the task; `chore %s.` lists the group", rest[0], r.group, rest[0])
+				break
+			}
+			p, err := globalProject(globals, r.group)
+			if err != nil {
+				errUI.Errorf("%v", err)
 				return 1
 			}
-			rest[0] = matches[0]
-			return globalMain(stdout, stderr, out, errUI, rest, opts, globals)
+			listGroup(out, p, r.group)
+			return 0
+		default:
+			if strings.HasSuffix(rest[0], ".") {
+				base := strings.TrimSuffix(rest[0], ".")
+				if _, ok := tasks[base]; ok {
+					errUI.Errorf("no global group %q — %q is a task; drop the dot to run it", base, base)
+				} else {
+					errUI.Errorf("no global group %q and no task of that name", base)
+				}
+				return 1
+			}
+			if projectDefines(rest[0], opts.file) {
+				break
+			}
+			if name, st, ok := globals.ProblemOf(rest[0]); ok {
+				errUI.Errorf("global group %q is %s: %s", name, st.Problem, st.Detail)
+				return 1
+			}
+			errUI.Errorf("no global task or group %q", rest[0])
+			return 1
 		}
 	}
 
@@ -327,18 +383,35 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		errUI.Errorf("%v", err)
 		return 1
 	}
-	if len(rest) > 0 && !opts.list {
+	if len(rest) > 0 && !opts.list && !strings.Contains(rest[0], ":") {
 		name := rest[0]
-		if _, exact := project.Tasks[name]; !exact && strings.Contains(name, ".") && !strings.Contains(name, ":") {
-			matches := dottedProjectAddresses(project, name)
-			switch len(matches) {
-			case 0:
-			case 1:
-				rest[0] = matches[0]
-			default:
-				errUI.Errorf("ambiguous task address %q; use one of: %s", name, strings.Join(matches, ", "))
-				return 1
+		r := resolveName(project.Tasks, projectGroups(project), name)
+		switch {
+		case len(r.ambiguous) > 0:
+			what := "task address"
+			if r.groupAmbig {
+				what = "group address"
 			}
+			errUI.Errorf("ambiguous %s %q; use one of: %s", what, name, strings.Join(r.ambiguous, ", "))
+			return 1
+		case r.task != "":
+			rest[0] = r.task
+			if r.shadowed != "" {
+				errUI.Warnf("%q is both a task and the group %s: — ran the task; `chore %s.` lists the group", name, r.shadowed, name)
+			}
+		case r.group != "":
+			listGroup(out, project, r.group)
+			return 0
+		case strings.HasSuffix(name, "."):
+			// The dot asked for a group and there is none. Say what the name
+			// is instead of "no task \"db.\"", which reads like a typo.
+			base := strings.TrimSuffix(name, ".")
+			if _, ok := project.Tasks[base]; ok {
+				errUI.Errorf("no group %q — %q is a task; drop the dot to run it", base, base)
+			} else {
+				errUI.Errorf("no group %q and no task of that name", base)
+			}
+			return 1
 		}
 	}
 	// Every global file, on every run: a project task can depend on
@@ -357,25 +430,36 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	return runProject(project, rest, opts, stdout, stderr, out, errUI)
 }
 
-func dottedProjectAddresses(project *chorefile.Project, input string) []string {
-	var matches []string
-	bestDepth := 0
-	for address := range project.Tasks {
-		if strings.ReplaceAll(address, ":", ".") != input {
-			continue
+// manageRegistry answers `--register` and `--unregister`. Both edit one file the
+// user owns, and neither needs a project or a taskfile.
+func manageRegistry(out, errUI *ui.UI, opts options) int {
+	switch {
+	case opts.register != "" && opts.unregister != "":
+		errUI.Errorf("--register and --unregister are different jobs; do one at a time")
+		return 2
+	case opts.unregister != "":
+		if err := global.Unregister(opts.unregister); err != nil {
+			errUI.Errorf("%v", err)
+			return 1
 		}
-		depth := strings.Count(address, ":")
-		if depth < bestDepth {
-			continue
-		}
-		if depth > bestDepth {
-			matches = matches[:0]
-			bestDepth = depth
-		}
-		matches = append(matches, address)
+		out.Dim("unregistered global.%s", opts.unregister)
+		return 0
 	}
-	slices.Sort(matches)
-	return matches
+	if opts.as == "" {
+		errUI.Errorf("--register needs `--as <name>` — the word after `global.`")
+		return 2
+	}
+	dir, err := effectiveGlobalDir()
+	if err != nil {
+		errUI.Errorf("%v", err)
+		return 1
+	}
+	if err := global.Register(opts.as, opts.register, dir); err != nil {
+		errUI.Errorf("%v", err)
+		return 1
+	}
+	out.Dim("registered global.%s from %s", opts.as, opts.register)
+	return 0
 }
 
 // runProject is THE task invocation path: a project's tasks and a global file's
@@ -580,6 +664,9 @@ type options struct {
 	list, dry, force, verbose, help, version, noColor, noLifecycle bool
 	yes                                                            bool
 	cliArgs                                                        []string
+	// register and unregister are the registry commands: they edit config.yaml
+	// rather than run anything, so they do not need a taskfile.
+	register, unregister, as string
 	// dashDash records that `--` was typed at all. cliArgs alone cannot say:
 	// `chore t --` and `chore t` both leave it empty, and a passthrough task has
 	// to know where the `--` stood to decide whose it was.
@@ -629,6 +716,24 @@ func parseFlags(args []string) (options, []string, error) {
 			o.file = v
 		case "l", "list":
 			o.list = true
+		case "register":
+			v, err := need()
+			if err != nil {
+				return o, nil, err
+			}
+			o.register = v
+		case "unregister":
+			v, err := need()
+			if err != nil {
+				return o, nil, err
+			}
+			o.unregister = v
+		case "as":
+			v, err := need()
+			if err != nil {
+				return o, nil, err
+			}
+			o.as = v
 		case "no-color", "no-colour":
 			o.noColor = true
 		case "dry", "dry-run":
