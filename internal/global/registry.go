@@ -2,6 +2,8 @@ package global
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +50,11 @@ type config struct {
 // `parent:` is for.
 type registration struct {
 	File string `yaml:"file"`
+	// Frozen is the content hash this group is accepted at, recorded by
+	// `--freeze`. An entry without one is live: whatever the files say now is
+	// what runs. With one, a mismatch is a state the listing shows and only
+	// the invocation that needs the group fails on.
+	Frozen string `yaml:"frozen"`
 }
 
 // State is how one registered group loaded. A group under global.d has no
@@ -148,9 +155,103 @@ func (s *Set) attach(configPath, base, name string, reg registration) error {
 		s.Registered[name] = State{Path: path, Problem: "broken", Detail: err.Error()}
 		return nil
 	}
+	// A frozen group is accepted only at the content it was recorded at. The
+	// mismatch is a STATE, not an error: globals are attached to every run, so a
+	// failure here would take every task on the machine away because somebody
+	// edited an unrelated repository. The failure lands on the invocation that
+	// needs it — see ProblemOf.
+	if reg.Frozen != "" {
+		got, err := Hash(p)
+		switch {
+		case err != nil:
+			s.Registered[name] = State{Path: path, Problem: "unreadable", Detail: err.Error()}
+			return nil
+		case got != reg.Frozen:
+			s.Registered[name] = State{Path: path, Problem: "frozen-mismatch", Detail: fmt.Sprintf(
+				"recorded %s, the files are now %s — `chore --freeze %s` accepts the change", reg.Frozen, got, name)}
+			return nil
+		}
+	}
 	s.Namespaces[name] = p
 	s.Registered[name] = State{Path: path}
 	return nil
+}
+
+// Hash is the content of one group's LOAD CLOSURE: every file the loader read
+// for it, root and includes, by relative path.
+//
+// The root file alone is not enough. `loader.LoadGlobal` follows `includes:`, so
+// a frozen root still changes behaviour when an included file changes — the hash
+// would be a promise about one file and a claim about a group. What it does NOT
+// cover is anything a `cmd:` runs: a `./script.sh` beside the file is outside
+// the closure, and a `git:` entry with a resolved sha is the way to cover a
+// whole tree.
+func Hash(p *chorefile.Project) (string, error) {
+	rootDir := filepath.Dir(p.Root.Path)
+	sum := sha256.New()
+	for _, ns := range slices.Sorted(maps.Keys(p.Files)) {
+		f := p.Files[ns]
+		data, err := os.ReadFile(f.Path)
+		if err != nil {
+			return "", fmt.Errorf("hashing %s: %w", f.Path, err)
+		}
+		rel, err := filepath.Rel(rootDir, f.Path)
+		if err != nil {
+			rel = f.Path
+		}
+		// The path and the length are hashed too, so a file moved or renamed
+		// within the closure changes the hash rather than sliding past it.
+		fmt.Fprintf(sum, "%s\x00%d\x00", rel, len(data))
+		sum.Write(data)
+	}
+	return "sha256:" + hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// Freeze records the group's current content in config.yaml, so it is accepted
+// at exactly these bytes. Running it again is how a wanted change is accepted:
+// re-freezing is the review point, and it is deliberate rather than automatic.
+func Freeze(name string) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
+	cfg, err := readConfig()
+	if err != nil {
+		return err
+	}
+	if cfg == nil {
+		return fmt.Errorf("%q is not registered", name)
+	}
+	reg, ok := cfg.Global[name]
+	if !ok {
+		return fmt.Errorf("%q is not registered", name)
+	}
+	path, err := ConfigPath()
+	if err != nil {
+		return err
+	}
+	// Refused when the file does not load: recording a hash for a group that is
+	// broken would freeze a state nobody can reach, and the next fix would look
+	// like a mismatch rather than the fix it is.
+	p, err := loader.LoadGlobal(expandPath(reg.File, filepath.Dir(path)), name)
+	if err != nil {
+		return fmt.Errorf("%q cannot be frozen: %w", name, err)
+	}
+	hash, err := Hash(p)
+	if err != nil {
+		return err
+	}
+	return editConfig(func(root *yaml.Node) error {
+		global, ok := mapValue(root, "global")
+		if !ok || global == nil || global.Kind != yaml.MappingNode {
+			return fmt.Errorf("%q is not registered", name)
+		}
+		entry, ok := mapValue(global, name)
+		if !ok || entry == nil || entry.Kind != yaml.MappingNode {
+			return fmt.Errorf("%q is not registered", name)
+		}
+		setMapValue(entry, "frozen", &yaml.Node{Kind: yaml.ScalarNode, Value: hash})
+		return nil
+	})
 }
 
 // checkName keeps a registered group's name to one segment. See

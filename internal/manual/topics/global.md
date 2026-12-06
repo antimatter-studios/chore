@@ -87,3 +87,31 @@ error naming it rather than a namespace that silently stopped existing.
 - **`chore --list` does not include them.** They are listed by `chore global:`.
 - **`name:` is not needed.** A file written when it was still accepted loads as
   long as it matches the filename.
+
+## A project elsewhere: register it
+
+A global group can point at a taskfile that stays in its project, so editing
+that project is visible here without copying anything:
+
+```yaml
+# ~/.config/chore/config.yaml
+global:
+  demo:
+    file: ~/projects/demo/chores.yml
+    frozen: sha256:…          # from `chore --freeze demo`
+```
+
+`chore --register <file> --as <name>` writes the entry, refusing a name a
+`global.d` file already claims; `chore --unregister <name>` removes it. A
+project cannot register itself — only this file is read.
+
+**A registered group that cannot be loaded is a state, not a failure.** Every
+global file is attached to every run, so a broken one would otherwise take
+every task on the machine away. `chore global` shows `missing`, `broken`,
+`unreadable` or `frozen-mismatch` beside the path; invoking anything in that
+group fails with what is wrong; everything else still runs.
+
+`--freeze` records the group's content: the whole load closure — the file and
+every file it includes — so a later change is a `frozen-mismatch` rather than
+a silent substitution. Freezing again accepts the change. It covers the
+taskfiles, not what a `cmd:` runs; for a whole tree, use a `git:` entry.

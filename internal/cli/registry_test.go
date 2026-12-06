@@ -242,3 +242,119 @@ func TestRegisterKeepsTheRestOfTheConfig(t *testing.T) {
 		}
 	}
 }
+
+// `--freeze` records a group's content, so a later change to it is a state and
+// never a silent substitution.
+func TestAFrozenGroupRunsAtItsRecordedContent(t *testing.T) {
+	src := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  status:\n    cmd: echo frozen-ok\n",
+	})
+	installRegistry(t, fmt.Sprintf("global:\n  demo:\n    file: %s/chores.yml\n", src))
+	dir := t.TempDir()
+
+	got := runMain(t, dir, "--freeze", "demo")
+	checkCode(t, got, 0)
+
+	got = runMain(t, dir, "global.demo.status")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "frozen-ok")
+
+	got = runMain(t, dir, "global")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "global:demo")
+	checkNotContains(t, got, "stdout", got.stdout, "frozen-mismatch")
+}
+
+// A frozen group whose content changed is a state, not a failure: every other
+// task on the machine still runs, and the failure lands on the invocation that
+// needs it.
+func TestAFrozenGroupThatChangedIsAStateNotAFailure(t *testing.T) {
+	src := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  status:\n    cmd: echo before\n",
+	})
+	installRegistry(t, fmt.Sprintf("global:\n  demo:\n    file: %s/chores.yml\n", src))
+	dir := t.TempDir()
+	checkCode(t, runMain(t, dir, "--freeze", "demo"), 0)
+
+	// Somebody edits the registered project.
+	if err := os.WriteFile(filepath.Join(src, "chores.yml"),
+		[]byte("tasks:\n  status:\n    cmd: echo after\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := runMain(t, dir, "global")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "frozen-mismatch")
+
+	got = runMain(t, dir, "global.demo.status")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, `global group "demo" is frozen-mismatch`, "recorded sha256:", "--freeze demo")
+
+	// An unrelated run is unaffected: globals are attached to every run, so a
+	// failure here would take every task on the machine away.
+	got = runMain(t, dir, "global")
+	checkCode(t, got, 0)
+}
+
+// Freezing again is how a wanted change is accepted, and it is deliberate.
+func TestFreezingAgainAcceptsTheChange(t *testing.T) {
+	src := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  status:\n    cmd: echo before\n",
+	})
+	installRegistry(t, fmt.Sprintf("global:\n  demo:\n    file: %s/chores.yml\n", src))
+	dir := t.TempDir()
+	checkCode(t, runMain(t, dir, "--freeze", "demo"), 0)
+
+	if err := os.WriteFile(filepath.Join(src, "chores.yml"),
+		[]byte("tasks:\n  status:\n    cmd: echo after\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	checkCode(t, runMain(t, dir, "--freeze", "demo"), 0)
+
+	got := runMain(t, dir, "global.demo.status")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "after")
+}
+
+// The hash covers the LOAD CLOSURE, not just the root file: a frozen root still
+// changes behaviour when an included file changes.
+func TestAFrozenIncludeIsCovered(t *testing.T) {
+	src := writeTree(t, map[string]string{
+		"chores.yml": "includes:\n  db:\n    taskfile: nested.yml\n",
+		"nested.yml": "tasks:\n  run:\n    cmd: echo before\n",
+	})
+	installRegistry(t, fmt.Sprintf("global:\n  demo:\n    file: %s/chores.yml\n", src))
+	dir := t.TempDir()
+	checkCode(t, runMain(t, dir, "--freeze", "demo"), 0)
+
+	// The ROOT file is untouched; only what it includes changes.
+	if err := os.WriteFile(filepath.Join(src, "nested.yml"),
+		[]byte("tasks:\n  run:\n    cmd: echo after\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := runMain(t, dir, "global.demo.db.run")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "frozen-mismatch")
+}
+
+func TestFreezeRefusesAnUnknownName(t *testing.T) {
+	freshConfig(t)
+
+	got := runMain(t, t.TempDir(), "--freeze", "nope")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "not registered")
+}
+
+// Recording a hash for a group that does not load would freeze a state nobody
+// can reach, and the next fix would look like a mismatch rather than the fix.
+func TestFreezeRefusesABrokenGroup(t *testing.T) {
+	src := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  t:\n    route: nope\n    cmd: echo x\n",
+	})
+	installRegistry(t, fmt.Sprintf("global:\n  demo:\n    file: %s/chores.yml\n", src))
+
+	got := runMain(t, t.TempDir(), "--freeze", "demo")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "cannot be frozen")
+}

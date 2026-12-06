@@ -195,6 +195,7 @@ flags:
   -y, --yes         answer every confirm: with yes (also: CHORE_YES=1)
       --register <f> register a taskfile as global.<name>, with --as <name>
       --unregister <n>  remove a registered group
+      --freeze <n>      accept a registered group at its current content
   -h, --help        this text
       --version     print the version
 
@@ -273,7 +274,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	// `--register` and `--unregister` edit the machine's config.yaml. They are
 	// not tasks — a project must not be able to add itself — so they are handled
 	// before any taskfile is looked for, and they work from any directory.
-	if opts.register != "" || opts.unregister != "" {
+	if opts.register != "" || opts.unregister != "" || opts.freeze != "" {
 		return manageRegistry(out, errUI, opts)
 	}
 
@@ -480,6 +481,13 @@ func manageRegistry(out, errUI *ui.UI, opts options) int {
 	case opts.register != "" && opts.unregister != "":
 		errUI.Errorf("--register and --unregister are different jobs; do one at a time")
 		return 2
+	case opts.freeze != "":
+		if err := global.Freeze(opts.freeze); err != nil {
+			errUI.Errorf("%v", err)
+			return 1
+		}
+		out.Dim("froze global.%s at its current content; a later change is a mismatch", opts.freeze)
+		return 0
 	case opts.unregister != "":
 		if err := global.Unregister(opts.unregister); err != nil {
 			errUI.Errorf("%v", err)
@@ -710,6 +718,9 @@ type options struct {
 	// register and unregister are the registry commands: they edit config.yaml
 	// rather than run anything, so they do not need a taskfile.
 	register, unregister, as string
+	// freeze records a registered group's content, so a later change to it is
+	// a state rather than a silent substitution.
+	freeze string
 	// dashDash records that `--` was typed at all. cliArgs alone cannot say:
 	// `chore t --` and `chore t` both leave it empty, and a passthrough task has
 	// to know where the `--` stood to decide whose it was.
@@ -771,6 +782,12 @@ func parseFlags(args []string) (options, []string, error) {
 				return o, nil, err
 			}
 			o.unregister = v
+		case "freeze":
+			v, err := need()
+			if err != nil {
+				return o, nil, err
+			}
+			o.freeze = v
 		case "as":
 			v, err := need()
 			if err != nil {
