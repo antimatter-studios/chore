@@ -8,6 +8,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +21,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"golang.org/x/term"
 
 	"github.com/antimatter-studios/chore/internal/buildinfo"
 	"github.com/antimatter-studios/chore/internal/chorefile"
@@ -467,6 +470,11 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	if globals == nil {
 		globals, err = loadGlobals()
 	}
+	if err != nil {
+		errUI.Errorf("%v", err)
+		return 1
+	}
+
 	if err == nil {
 		err = globals.Attach(project)
 	}
@@ -474,6 +482,14 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		errUI.Errorf("%v", err)
 		return 1
 	}
+
+	// A project that asks to be registered is offered here, once, before it
+	// runs — so the answer decides whether its tasks answer from anywhere.
+	freshDir, dirErr := effectiveGlobalDir()
+	if dirErr != nil {
+		freshDir = ""
+	}
+	consent(out, errUI, globals, project, path, freshDir, opts)
 
 	// Now that both trees are in, an alias can be spelled out: `d.run` reaches
 	// an include aliased `d`, and `global.agents` keeps meaning what it always
@@ -493,6 +509,72 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 
 	return runProject(project, rest, opts, stdout, stderr, out, errUI)
+}
+
+// stdinReader and ttyOverride let a test answer a prompt and say that a
+// terminal is there, the same way globalDirOverride points the loader at a temp
+// directory. Production reads os.Stdin and asks the real one.
+var (
+	stdinReader io.Reader = os.Stdin
+	ttyOverride *bool
+)
+
+func stdinIsTTY() bool {
+	if ttyOverride != nil {
+		return *ttyOverride
+	}
+	return term.IsTerminal(int(os.Stdin.Fd()))
+}
+
+// consent offers to register a project that asks to be, and records the answer.
+//
+// Only when the project ROOT is the working directory: registering makes its
+// tasks answer from ANY directory, so offering it from a subdirectory would
+// offer something broader than the command that was just run. Never without a
+// terminal, and never answered by `--yes` — `--yes` confirms what a task asks,
+// and must not install somebody's repository machine-wide.
+func consent(out, errUI *ui.UI, globals *global.Set, project *chorefile.Project, path, dir string, opts options) {
+	if !project.Root.Register || opts.yes || opts.dry || opts.list || opts.check || !stdinIsTTY() {
+		return
+	}
+	cwd, err := os.Getwd()
+	if err != nil || filepath.Dir(path) != cwd {
+		return
+	}
+	name := filepath.Base(filepath.Dir(path))
+	if err := chorefile.CheckGroupName(name); err != nil {
+		// A directory name that cannot be a group name needs `--register --as`,
+		// so asking here would be asking a question with one answer.
+		return
+	}
+	if _, known := globals.Registered[name]; known {
+		return
+	}
+	if !ask(errUI, fmt.Sprintf("register this project as global.%s, so its tasks answer from any directory?", name)) {
+		if err := global.Disable(name, path); err != nil {
+			errUI.Errorf("%v", err)
+			return
+		}
+		out.Dim("declined global.%s; `chore --register %s --as %s` re-opens it", name, path, name)
+		return
+	}
+	if err := global.Register(name, path, dir); err != nil {
+		errUI.Errorf("%v", err)
+		return
+	}
+	out.Dim("registered global.%s", name)
+}
+
+// ask puts one question with a no by default, so the key pressed without
+// reading it cannot do anything.
+func ask(errUI *ui.UI, question string) bool {
+	fmt.Fprint(errUI.Writer(), question+" [y/N] ")
+	line, _ := bufio.NewReader(stdinReader).ReadString('\n')
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return true
+	}
+	return false
 }
 
 // manageRegistry answers `--register` and `--unregister`. Both edit one file the

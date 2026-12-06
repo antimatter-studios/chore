@@ -65,10 +65,12 @@ Terms, one word each:
 
 ## E. Consent
 
-- [ ] In-band prompt only when the project root is the CWD
-- [ ] Never without a TTY; `--yes` never answers it
-- [ ] A decline is a `disabled: true` entry keyed on the resolved path
-- [ ] `--register` re-opens a decline
+- [x] Offered only when the project root is the CWD
+- [x] Never without a TTY; `--yes` never answers it
+- [x] A decline is a `disabled: true` entry keyed on the resolved path
+- [x] `--register` re-opens a decline, and the strategy runs either way
+- [ ] A `register:` on a project **include** is refused (only the project's
+      own file may ask) — done; and a `global.d` file may not ask either
 
 ## F. Inspection
 

@@ -410,3 +410,126 @@ func TestCheckRunsNothing(t *testing.T) {
 		t.Error("--check ran a task")
 	}
 }
+
+// withConsent answers the next prompt, and says whether a terminal is there.
+func withConsent(t *testing.T, tty bool, input string) {
+	t.Helper()
+	oldTTY, oldIn := ttyOverride, stdinReader
+	override := tty
+	ttyOverride = &override
+	stdinReader = strings.NewReader(input)
+	t.Cleanup(func() { ttyOverride, stdinReader = oldTTY, oldIn })
+}
+
+// A project that asks to be registered is offered once, and the answer is
+// remembered — registered answers from anywhere, a refusal is not asked again.
+func TestARegisteringProjectIsOfferedOnce(t *testing.T) {
+	freshConfig(t)
+	dir := writeTree(t, map[string]string{
+		"chores.yml": "register: true\ntasks:\n  status:\n    cmd: echo ran\n",
+	})
+	name := filepath.Base(dir)
+	withConsent(t, true, "y\n")
+
+	got := runMain(t, dir, "status")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "ran")
+	checkContains(t, got, "stderr", got.stderr, "register this project as global.")
+
+	// Remembered: a second run asks nothing, and still runs.
+	withConsent(t, true, "")
+	got = runMain(t, dir, "status")
+	checkCode(t, got, 0)
+	checkNotContains(t, got, "stderr", got.stderr, "register this project")
+
+	// And the group now answers from any directory.
+	got = runMain(t, t.TempDir(), "global."+name+".status")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "ran")
+}
+
+func TestADeclinedProjectIsNotOfferedAgain(t *testing.T) {
+	freshConfig(t)
+	dir := writeTree(t, map[string]string{
+		"chores.yml": "register: true\ntasks:\n  status:\n    cmd: echo ran\n",
+	})
+	name := filepath.Base(dir)
+	withConsent(t, true, "n\n")
+
+	// The task still runs: declining the offer is not declining the command.
+	got := runMain(t, dir, "status")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "ran")
+	checkContains(t, got, "stdout", got.stdout, "--register", "re-opens it")
+
+	got = runMain(t, dir, "global")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "global:"+name, "declined")
+
+	withConsent(t, true, "")
+	got = runMain(t, dir, "status")
+	checkCode(t, got, 0)
+	checkNotContains(t, got, "stderr", got.stderr, "register this project")
+
+	// `--register` is the same answer as pressing y, without waiting for the
+	// project to move.
+	got = runMain(t, dir, "--register", filepath.Join(dir, "chores.yml"), "--as", name)
+	checkCode(t, got, 0)
+	got = runMain(t, t.TempDir(), "global."+name+".status")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "ran")
+}
+
+// No terminal, no question: a prompt into a pipe is a hang nobody can answer.
+func TestNoTerminalMeansNoOffer(t *testing.T) {
+	freshConfig(t)
+	dir := writeTree(t, map[string]string{
+		"chores.yml": "register: true\ntasks:\n  status:\n    cmd: echo ran\n",
+	})
+	withConsent(t, false, "y\n")
+
+	got := runMain(t, dir, "status")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "ran")
+	checkNotContains(t, got, "stderr", got.stderr, "register this project")
+
+	got = runMain(t, dir, "global")
+	checkNotContains(t, got, "stdout", got.stdout, filepath.Base(dir))
+}
+
+// `--yes` confirms what a task ASKS; it must not install a repository
+// machine-wide, so it does not answer this.
+func TestYesDoesNotAnswerTheOffer(t *testing.T) {
+	freshConfig(t)
+	dir := writeTree(t, map[string]string{
+		"chores.yml": "register: true\ntasks:\n  status:\n    cmd: echo ran\n",
+	})
+	withConsent(t, true, "y\n")
+
+	got := runMain(t, dir, "--yes", "status")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "ran")
+	checkNotContains(t, got, "stderr", got.stderr, "register this project")
+
+	got = runMain(t, dir, "global")
+	checkNotContains(t, got, "stdout", got.stdout, filepath.Base(dir))
+}
+
+// The offer is made only when the project's own root is where you are: its
+// tasks answering from ANY directory is broader than the command just run.
+func TestTheOfferIsOnlyMadeFromTheProjectRoot(t *testing.T) {
+	freshConfig(t)
+	dir := writeTree(t, map[string]string{
+		"chores.yml": "register: true\ntasks:\n  status:\n    cmd: echo ran\n",
+	})
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	withConsent(t, true, "y\n")
+
+	got := runMain(t, sub, "status")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "ran")
+	checkNotContains(t, got, "stderr", got.stderr, "register this project")
+}

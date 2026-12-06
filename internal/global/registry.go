@@ -55,6 +55,11 @@ type registration struct {
 	// what runs. With one, a mismatch is a state the listing shows and only
 	// the invocation that needs the group fails on.
 	Frozen string `yaml:"frozen"`
+	// Disabled records that the project at File was OFFERED and declined, so
+	// it is not offered again. Keyed on the resolved path, so moving the
+	// project asks once more, and `--register` re-opens it — a refusal must
+	// not be permanent, or the answer could never be changed.
+	Disabled bool `yaml:"disabled"`
 }
 
 // State is how one registered group loaded. A group under global.d has no
@@ -140,6 +145,13 @@ func (s *Set) attach(configPath, base, name string, reg registration) error {
 		return fmt.Errorf("%s: global %q needs `file:`", configPath, name)
 	}
 	path := expandPath(reg.File, base)
+	if reg.Disabled {
+		// A refusal, remembered. The group is not loaded at all: it is not
+		// installed, and the entry only says the offer was made and declined.
+		s.Registered[name] = State{Path: path, Problem: "declined", Detail: fmt.Sprintf(
+			"you declined to register this project; `chore --register %s --as %s` re-opens it", path, name)}
+		return nil
+	}
 	if other, dup := s.Namespaces[name]; dup {
 		// Two sources claiming one address is the kind of thing that depends on
 		// read order and is impossible to debug later. Name both.
@@ -205,6 +217,34 @@ func Hash(p *chorefile.Project) (string, error) {
 		sum.Write(data)
 	}
 	return "sha256:" + hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// Disable remembers that the project at file was offered as name and declined.
+//
+// Keyed on the resolved path, so moving the project asks once more, and
+// `--register` re-opens it: a refusal must not be permanent, or the answer
+// could never be changed.
+func Disable(name, file string) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
+	return editConfig(func(root *yaml.Node) error {
+		global := ensureMapping(root, "global")
+		if node, ok := mapValue(global, name); ok && node != nil {
+			if _, declined := mapValue(node, "disabled"); declined {
+				setMapValue(node, "file", &yaml.Node{Kind: yaml.ScalarNode, Value: file})
+				return nil
+			}
+			return fmt.Errorf("%q is already registered, so there is nothing to decline", name)
+		}
+		setMapValue(global, name, &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
+			{Kind: yaml.ScalarNode, Value: "file"},
+			{Kind: yaml.ScalarNode, Value: file},
+			{Kind: yaml.ScalarNode, Value: "disabled"},
+			{Kind: yaml.ScalarNode, Value: "true"},
+		}})
+		return nil
+	})
 }
 
 // Freeze records the group's current content in config.yaml, so it is accepted
@@ -343,6 +383,14 @@ func Register(name, file, globalDir string) error {
 	return editConfig(func(root *yaml.Node) error {
 		global := ensureMapping(root, "global")
 		if node, ok := mapValue(global, name); ok && node != nil {
+			// A DECLINED entry is re-opened rather than refused: that is how
+			// the question is asked again — `--register` is the same answer
+			// as pressing y, without waiting for the project to move.
+			if _, declined := mapValue(node, "disabled"); declined {
+				deleteMapValue(node, "disabled")
+				setMapValue(node, "file", &yaml.Node{Kind: yaml.ScalarNode, Value: abs})
+				return nil
+			}
 			return fmt.Errorf("%q is already registered; `--unregister %s` first", name, name)
 		}
 		setMapValue(global, name, &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
