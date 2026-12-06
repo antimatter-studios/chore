@@ -45,11 +45,11 @@ Terms, one word each:
 - [x] A real group or task name always beats an alias
 - [x] Two groups claiming one alias under one parent is a load error
 - [x] `parent:` on an include nests its group under another address
+- [x] `parent:` on a **global file** — the namespace is `parent:filename`, the
+      includes move with it, and a group that only contains others lists them
 - [x] A project include may not name `global:` as a parent
 - [x] A project file may not declare `alias:` — the include names the group
-- [ ] `parent:` on a global file: it renames the namespace, and `globalMain`
-      cuts at the first colon, so it needs the longest-prefix lookup and a
-      listing that can gather a container group's children. Its own PR.
+- [x] A project file may not declare `parent:` — the include nests it
 
 ## D. Acceptance — `frozen`
 

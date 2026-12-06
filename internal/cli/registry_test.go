@@ -533,3 +533,65 @@ func TestTheOfferIsOnlyMadeFromTheProjectRoot(t *testing.T) {
 	checkContains(t, got, "stdout", got.stdout, "ran")
 	checkNotContains(t, got, "stderr", got.stderr, "register this project")
 }
+
+// A global file can be nested under another group's address, so groups stack
+// where they are wanted rather than only where a filename puts them.
+func TestAGlobalFileCanBeNestedUnderAnother(t *testing.T) {
+	installGlobal(t, map[string]string{
+		"agents.yaml": "parent: work\ntasks:\n  next:\n    cmd: echo nested-now\n",
+	})
+	empty := t.TempDir()
+
+	got := runMain(t, empty, "global.work.agents.next")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "nested-now")
+
+	got = runMain(t, empty, "global.work.agents")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "global:work:agents:next")
+
+	// The group that only CONTAINS it has no file of its own, so it lists the
+	// groups nested in it rather than refusing.
+	got = runMain(t, empty, "global.work")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "global:work:agents:next")
+
+	// And the name it would have had is gone.
+	got = runMain(t, empty, "global.agents.next")
+	checkCode(t, got, 1)
+}
+
+// Everything a parented file includes moves with it, or its own includes would
+// stay where the file used to be.
+func TestAGlobalFilesIncludesMoveWithIt(t *testing.T) {
+	installGlobal(t, map[string]string{
+		"agents.yaml": "parent: work\nincludes:\n  db:\n    taskfile: nested.yml\n",
+		"nested.yml":  "tasks:\n  run:\n    cmd: echo moved\n",
+	})
+
+	got := runMain(t, t.TempDir(), "global.work.agents.db.run")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "moved")
+}
+
+func TestAParentWithADotIsRefused(t *testing.T) {
+	installGlobal(t, map[string]string{
+		"agents.yaml": "parent: a.b\ntasks:\n  next:\n    cmd: echo nope\n",
+	})
+
+	got := runMain(t, t.TempDir(), "global")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "may not contain a dot")
+}
+
+// A project's groups are nested by the include that names them, so a `parent:`
+// in the file is refused rather than nesting its whole subtree twice.
+func TestAProjectFileCannotDeclareAParent(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"chores.yml": "parent: work\ntasks:\n  plain:\n    cmd: echo plain\n",
+	})
+
+	got := runMain(t, dir, "plain")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "on the include")
+}

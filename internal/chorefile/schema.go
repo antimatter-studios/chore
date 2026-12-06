@@ -74,6 +74,11 @@ type File struct {
 	// directory. A REQUEST, not a grant — only the person running it can say
 	// yes, and `--register` is the same answer without the question.
 	Register bool `yaml:"register"`
+	// ParentGroup nests this file's group under another group's address
+	// instead of `global`, so a group can be stacked where it is wanted rather
+	// than only where its filename puts it: `parent: work` makes
+	// `global:work:agents`.
+	ParentGroup string `yaml:"parent"`
 
 	// Set by the loader, not the YAML.
 	Path string `yaml:"-"` // absolute path to this file
