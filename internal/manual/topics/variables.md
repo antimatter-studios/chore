@@ -83,6 +83,9 @@ iterate a list, because all it is ever given is the string.
 {{.TASKFILE_DIR}}      directory of the file this task came from
 {{.USER_WORKING_DIR}}  where the person actually was
 {{.TASK}}              the task's own name
+{{.GROUP}}             the group it lives in: `db:backup` for `db:backup:run`
+{{.ADDRESS}}           its full address, e.g. `db:backup:run`
+{{.INVOKED_AS}}        the spelling the caller typed for it
 {{.CLI_ARGS}}          everything after --
 {{.CHORE_EXE}}         path of the binary running, NOT what PATH answers
 {{.CHORE_VERSION}}     its version

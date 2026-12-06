@@ -250,7 +250,7 @@ func (r *Runner) runHook(ctx context.Context, hook string, cmds chorefile.Cmds, 
 	// a CLI variable of the same name, because it describes this run's outcome
 	// rather than an input to it.
 	maps.Copy(cv, extra)
-	scope, err := r.scope(ctx, t, nil, cv)
+	scope, err := r.scope(ctx, t, nil, cv, trigger)
 	if err != nil {
 		return fmt.Errorf("lifecycle %s: %w", hook, err)
 	}
@@ -291,7 +291,7 @@ func (r *Runner) Run(ctx context.Context, name string, args []string, callVars m
 		return fmt.Errorf("%s: %w", name, err)
 	}
 
-	scope, err := r.scope(ctx, t, args, callVars)
+	scope, err := r.scope(ctx, t, args, callVars, name)
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
@@ -960,6 +960,9 @@ func indentScript(script string) string {
 // {{.TASKFILE_DIR}}      directory of the file this task came from
 // {{.USER_WORKING_DIR}}  where the person actually was
 // {{.TASK}}              the task's own name
+// {{.GROUP}}             the group it lives in: `db:backup` for `db:backup:run`
+// {{.ADDRESS}}           its full address, e.g. `db:backup:run`
+// {{.INVOKED_AS}}        the spelling the caller typed for it
 // {{.CLI_ARGS}}          everything after --
 // {{.CHORE_EXE}}         path of the binary running, NOT what PATH answers
 // {{.CHORE_VERSION}}     its version
@@ -976,19 +979,41 @@ func indentScript(script string) string {
 
 // scope assembles the variables for one invocation.
 //
+// invokedAs is the spelling the user typed for this task — the name passed to Run,
+// or the task a lifecycle hook fired for. It differs from t.Name when a task is
+// reachable by more than one name (a namespaced task, an alias, a group member),
+// and is what {{.INVOKED_AS}} reports; {{.TASK}} always stays t.Name.
+//
 // Lowest priority first: process environment, dotenv, the task's file vars
 // (which the loader has already merged its include's vars into), task vars, vars
 // passed by the caller, then positional arguments. Nothing later shadows
 // something earlier, and it is all resolved here — there is no second, earlier
 // evaluation point of the kind that made Task's dotenv see stale values.
-func (r *Runner) scope(ctx context.Context, t *chorefile.Task, args []string, callVars map[string]string) (*tmpl.Scope, error) {
+func (r *Runner) scope(ctx context.Context, t *chorefile.Task, args []string, callVars map[string]string, invokedAs string) (*tmpl.Scope, error) {
 	// chore's own variables are a layer of their own directly above the process
 	// environment: the same precedence as writing them into it, but distinct
 	// from it, so Scope.Declared — the key `cache:` replays by — sees CLI_ARGS
 	// and USER_WORKING_DIR while still ignoring whatever the shell carried.
+	// GROUP is the address of the group this task lives in: everything before
+	// the task's own name, cut at the LAST ':' so a nested task keeps all of its
+	// parent's segments ("db:backup:run" -> "db:backup"). A root task lives in
+	// no group, and its GROUP is empty rather than its own name.
+	group := ""
+	if i := strings.LastIndex(t.Name, ":"); i >= 0 {
+		group = t.Name[:i]
+	}
+	// INVOKED_AS is the spelling the caller typed — a namespaced address, an
+	// alias, a group member — while TASK stays the task's canonical name. When
+	// nothing was handed in (an internal caller), the two are the same.
+	if invokedAs == "" {
+		invokedAs = t.Name
+	}
 	builtins := map[string]string{
 		"ROOT_DIR":      r.rootDir(t),
 		"TASK":          t.Name,
+		"GROUP":         group,
+		"ADDRESS":       t.Name,
+		"INVOKED_AS":    invokedAs,
 		"CHORE_EXE":     r.ChoreExe,
 		"CHORE_VERSION": r.ChoreVersion,
 	}
