@@ -40,13 +40,16 @@ Terms, one word each:
 
 ## C. Group identity — alias and parent
 
-- [ ] `alias:` on the registry entry, the include entry, and a file's top level
-- [ ] Alias expansion before resolution; `g.a` is `global.agents`
-- [ ] A real group or task name always beats an alias
-- [ ] Two groups claiming one alias is a load error
-- [ ] `parent:` names an address prefix, not a file
-- [ ] Project include `parent:` first; global `parent:` needs the group index
-- [ ] A project may not name a `global:` parent — only registration puts a group there
+- [x] `alias:` at the declaration sites: an include entry, a global file's top level, and the config root
+- [x] Alias expansion is segment by segment, so `g.a` is `global.agents`
+- [x] A real group or task name always beats an alias
+- [x] Two groups claiming one alias under one parent is a load error
+- [x] `parent:` on an include nests its group under another address
+- [x] A project include may not name `global:` as a parent
+- [x] A project file may not declare `alias:` — the include names the group
+- [ ] `parent:` on a global file: it renames the namespace, and `globalMain`
+      cuts at the first colon, so it needs the longest-prefix lookup and a
+      listing that can gather a container group's children. Its own PR.
 
 ## D. Acceptance — `frozen`
 

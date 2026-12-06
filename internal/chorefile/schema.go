@@ -64,6 +64,11 @@ type File struct {
 	Lifecycle *Lifecycle          `yaml:"lifecycle"`
 	// Routes are the ssh paths this file's tasks can travel. See routes.go.
 	Routes map[string]Route `yaml:"routes"`
+	// Alias is a second name for this file's group, so `g.a` reaches it: the
+	// group's own name comes from the file or the include, and the alias is a
+	// shorter spelling of the same address. Only a global file declares one —
+	// a project's group is named by its include, which is one declaration site.
+	Alias string `yaml:"alias"`
 
 	// Set by the loader, not the YAML.
 	Path string `yaml:"-"` // absolute path to this file
@@ -295,6 +300,19 @@ type Include struct {
 	Optional bool           `yaml:"optional"`
 	Flatten  bool           `yaml:"flatten"`
 	Vars     map[string]Var `yaml:"vars"`
+	// Alias is a second name for this include's group, so `d.run` reaches
+	// `db:backup:run` and two aliases can be stacked: `g.a` is `global.agents`.
+	//
+	// It is declared on the INCLUDE, not in the included file, because the
+	// include is where the group is named — one file included twice is two
+	// groups, and a name in the file would name both.
+	Alias string `yaml:"alias"`
+	// Parent nests this include's group under another group's address, instead
+	// of the file that includes it: `parent: work` on include `db` makes
+	// `work:db:run`. A project may not name `global` here — that would let a
+	// cloned repo put a task in the machine's own tree, which is what
+	// registration is for.
+	Parent string `yaml:"parent"`
 }
 
 // Var is a variable value: a literal, a shell command to capture, or a

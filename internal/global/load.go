@@ -144,6 +144,10 @@ type Set struct {
 	// A registered file is somebody else's, so failing to load is a state to
 	// show rather than a reason to take every task on the machine away.
 	Registered map[string]State
+	// Alias is the config's `alias:` — a second name for this root group, so
+	// `g.a` can mean `global.agents`. Set by AttachRegistry, and empty when
+	// the config does not name one.
+	Alias string
 }
 
 // Load reads every file in dir. A missing directory is not an error — having
@@ -175,6 +179,20 @@ func Load(dir string) (*Set, error) {
 			return nil, err
 		}
 		set.Namespaces[ns] = p
+	}
+	// Two groups claiming one alias under the SAME parent make a spelling with two
+	// meanings, and which one won would depend on map order. Name both. The global
+	// root is the parent of every global file's group, so they are siblings.
+	aliases := map[string]string{}
+	for _, ns := range slices.Sorted(maps.Keys(set.Namespaces)) {
+		alias := set.Namespaces[ns].Root.Alias
+		if alias == "" {
+			continue
+		}
+		if other, dup := aliases[alias]; dup {
+			return nil, fmt.Errorf("global %q and global %q both have the alias %q — one name for one group", other, ns, alias)
+		}
+		aliases[alias] = ns
 	}
 	// Check the set on its own, so a reference from one global file to another
 	// that does not exist is reported whatever is being run.

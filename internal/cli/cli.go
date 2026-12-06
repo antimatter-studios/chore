@@ -301,6 +301,32 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return globalMain(stdout, stderr, out, errUI, rest, opts, nil)
 	}
 
+	// The config's `alias:` is a second name for the global root, so `g.a` can
+	// mean `global.agents`. Read on its own first, without loading one group:
+	// loading every global file to find out whether a word is an alias would make
+	// a broken one fail for somebody who never asked for a global task.
+	if len(rest) > 0 && !opts.list {
+		if alias, err := global.RootAlias(); err == nil && alias != "" {
+			if first, _, _ := strings.Cut(rest[0], "."); first == alias {
+				globals, err := loadGlobals()
+				if err != nil {
+					errUI.Errorf("%v", err)
+					return 1
+				}
+				_, exact := globalTasks(globals)[rest[0]]
+				if expanded, whole := expand(rest[0], globalGroupIndex(globals), exact); expanded != rest[0] {
+					// A global group is listed with a trailing colon —
+					// `chore global:agents:` — and a task without one.
+					rest[0] = expanded
+					if whole {
+						rest[0] += ":"
+					}
+					return globalMain(stdout, stderr, out, errUI, rest, opts, globals)
+				}
+			}
+		}
+	}
+
 	var globals *global.Set
 	if len(rest) > 0 && (rest[0] == "global" || strings.HasPrefix(rest[0], "global.")) {
 		var err error
@@ -425,6 +451,23 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		errUI.Errorf("%v", err)
 		return 1
+	}
+
+	// Now that both trees are in, an alias can be spelled out: `d.run` reaches
+	// an include aliased `d`, and `global.agents` keeps meaning what it always
+	// did. An exact task name still wins over every translation.
+	if len(rest) > 0 && !opts.list {
+		exact := false
+		if _, ok := project.Tasks[rest[0]]; ok {
+			exact = true
+		}
+		if t, ok := globalTasks(globals)[rest[0]]; ok && t != nil {
+			exact = true
+		}
+		groups := append(projectGroupIndex(project), globalGroupIndex(globals)...)
+		if expanded, _ := expand(rest[0], groups, exact); expanded != rest[0] {
+			rest[0] = expanded
+		}
 	}
 
 	return runProject(project, rest, opts, stdout, stderr, out, errUI)

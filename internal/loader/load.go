@@ -54,6 +54,8 @@ var Filenames = []string{"chores.yml", "chores.yaml", "Taskfile.yml", "Taskfile.
 //     vars: {IP: '{{.POSTGRES_IP}}'}
 //     optional: true
 //     inherit: false              # the default
+//     alias: mon                  # `chore mon.up` runs `monitoring:prometheus:up`
+//     parent: work                # `work:monitoring:…`, not `monitoring:…`
 // ```
 //
 // Tasks arrive namespaced: `monitoring:prometheus:up`.
@@ -77,6 +79,20 @@ var Filenames = []string{"chores.yml", "chores.yaml", "Taskfile.yml", "Taskfile.
 //
 // `optional: true` tolerates the file being absent. `flatten: true` drops the
 // namespace prefix.
+//
+// `alias:` is a second name for this include's group, so `mon.up` reaches
+// `monitoring:prometheus:up`. It is declared on the include and not in the
+// included file, because the include is where the group is NAMED: one file
+// included twice is two groups, and a name in the file would name both. Aliases
+// stack, because each one names a group in the tree: with the global root
+// aliased `g` in `config.yaml`, `global.agents` is `g.a`.
+//
+// `parent:` nests this include's group under another group's address instead of
+// the including file's, so groups can be stacked where they are used rather than
+// only in a directory: `parent: work` on `monitoring` gives
+// `work:monitoring:…`. A project may not name `global:` here — that would let a
+// cloned repository add a task to the machine's own tree, which is what
+// `--register` is for.
 //
 // A `lifecycle:` block in an included file is IGNORED. Only the root file's runs.
 
@@ -180,6 +196,7 @@ type request struct {
 	inherit bool                     // the include's `inherit:`
 	dir     string                   // the include's `dir:`, absolute, or ""
 	chain   []string                 // absolute paths of the ancestors, for cycle detection
+	alias   string                   // the include's `alias:`, a second name for its group
 }
 
 func load(req request) ([]entry, error) {
@@ -215,9 +232,38 @@ func load(req request) ([]entry, error) {
 	// parent's scope and are resolved there. Merging them here is what made
 	// '{{.POSTGRES_IP}}' render empty — the name it refers to exists in the file
 	// that wrote the mapping, not in this one.
+	// Two includes of one file claiming the same alias are siblings with one
+	// spelling between them, so it is refused where it is written. Which one won
+	// would otherwise depend on the order the map happened to be read in.
+	aliases := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(f.Includes)) {
+		inc := f.Includes[name]
+		if inc == nil || inc.Alias == "" {
+			continue
+		}
+		if other, dup := aliases[inc.Alias]; dup {
+			return nil, fmt.Errorf("%s: includes %q and %q both have the alias %q — one name for one group", req.path, other, name, inc.Alias)
+		}
+		aliases[inc.Alias] = name
+	}
 	f.IncludeVars = req.vars
 	f.Parent = req.parent
 	f.Inherit = req.inherit
+	if req.alias != "" && f.Alias != "" && f.Alias != req.alias {
+		return nil, fmt.Errorf("%s: `alias: %s` disagrees with the include's `alias: %s` — the include names this group", req.path, f.Alias, req.alias)
+	}
+	if f.Alias != "" && req.alias == "" && !strings.HasPrefix(req.prefix, chorefile.GlobalPrefix) {
+		// A project's own file is not where its group is named: the include is.
+		// Accepting it here would give one group two declaration sites, and which
+		// one won would depend on load order.
+		return nil, fmt.Errorf("%s: only a file under global.d has a group to alias — a project's group is named by its include", req.path)
+	}
+	if req.alias != "" {
+		if err := chorefile.CheckGroupName(req.alias); err != nil {
+			return nil, fmt.Errorf("%s: include alias %q %w", req.path, req.alias, err)
+		}
+		f.Alias = req.alias
+	}
 
 	entries := []entry{{prefix: req.prefix, file: f}}
 	chain := append(slices.Clone(req.chain), req.path)
@@ -275,13 +321,36 @@ func childRequest(f *chorefile.File, name string, inc *chorefile.Include, prefix
 	if inc.Dir != "" {
 		dir = resolveAgainst(from, inc.Dir)
 	}
+	if inc.Flatten && (inc.Parent != "" || inc.Alias != "") {
+		// flatten keeps the included tasks' bare names, so there is no group to
+		// name or nest. Refused rather than silently ignored: an `alias:` that
+		// does nothing is a name someone will type and blame on a typo.
+		return request{}, false, fmt.Errorf("%s: include %q: `flatten` keeps the included tasks' bare names, so there is no group to name or nest", f.Path, name)
+	}
 	if !inc.Flatten {
+		// A `parent:` nests this include's group under another group's address
+		// instead of the including file's, so a group can be stacked where it is
+		// used. A project may not name `global:` — the reserved-prefix check in
+		// register refuses it, because a cloned repo must not add tasks to the
+		// machine's own tree.
+		base := prefix
+		if inc.Parent != "" {
+			if err := chorefile.CheckGroupName(inc.Parent); err != nil {
+				return request{}, false, fmt.Errorf("%s: include %q: `parent:` %w", f.Path, name, err)
+			}
+			base = inc.Parent
+		}
 		// flatten keeps the included tasks' bare names, so the include
 		// contributes no namespace segment at all.
-		prefix = qualify(prefix, name)
+		prefix = qualify(base, name)
+	}
+	if inc.Alias != "" {
+		if err := chorefile.CheckGroupName(inc.Alias); err != nil {
+			return request{}, false, fmt.Errorf("%s: include %q: `alias:` %w", f.Path, name, err)
+		}
 	}
 	return request{path: path, prefix: prefix, vars: inc.Vars, dir: dir, chain: chain,
-		parent: f, inherit: inc.Inherit}, false, nil
+		parent: f, inherit: inc.Inherit, alias: inc.Alias}, false, nil
 }
 
 // register flattens the loaded files into Project.Tasks and fills in the fields
