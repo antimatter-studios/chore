@@ -128,3 +128,18 @@ group fails with what is wrong; everything else still runs.
 every file it includes — so a later change is a `frozen-mismatch` rather than
 a silent substitution. Freezing again accepts the change. It covers the
 taskfiles, not what a `cmd:` runs; for a whole tree, use a `git:` entry.
+
+## Nesting a group: `parent:`
+
+A global file may sit under another group's address instead of `global`:
+
+```yaml
+# ~/.config/chore/global.d/agents.yaml
+parent: work
+```
+
+Its tasks are then `global:work:agents:<task>`, so groups stack where they
+are wanted rather than only where a filename puts them. The filename stays
+the LAST segment, and everything the file includes moves with it. A group
+that only CONTAINS others — `global:work` above — has no file of its own, so
+listing it shows the groups nested in it.

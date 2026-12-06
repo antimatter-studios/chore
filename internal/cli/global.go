@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"io"
 	"strings"
 
@@ -62,26 +63,33 @@ func globalMain(stdout, stderr io.Writer, out, errUI *ui.UI, rest []string, opts
 		}
 	}
 	address := strings.TrimPrefix(rest[0], chorefile.GlobalPrefix)
-	ns, task, _ := strings.Cut(address, ":")
-
-	// A trailing colon, or nothing at all, is a request to LOOK rather than to
-	// run — `chore global:homelab:` reads as "what is in here?".
-	switch {
-	case address == "":
+	if address == "" {
 		set.ListNamespaces(out.Writer())
 		return 0
-	case task == "":
-		p, err := set.Project(ns)
-		if err != nil {
-			errUI.Errorf("%v", err)
-			return 1
+	}
+	ns, task, ok := set.Find(address)
+	if ok && task == "" && !strings.HasSuffix(address, ":") {
+		errUI.Errorf("global:%s names a file, not a task — `chore global:%s:` lists what is in it", ns, ns)
+		return 1
+	}
+	if !ok || task == "" {
+		// A trailing colon, or a group that only CONTAINS other groups, is a
+		// request to LOOK. `global:work` has no file of its own, so it is
+		// gathered from the groups nested in it rather than refused.
+		group := chorefile.GlobalPrefix + strings.TrimSuffix(address, ":")
+		if err := listGlobalGroup(out, set, group); err == nil {
+			return 0
 		}
-		if !strings.HasSuffix(address, ":") {
-			errUI.Errorf("global:%s names a file, not a task — `chore global:%s:` lists what is in it", ns, ns)
-			return 1
+		// Not a group either: say which namespace was meant, and what IS
+		// installed — the answer is almost always a typo.
+		if first, _, _ := strings.Cut(address, ":"); first != "" {
+			if _, err := set.Project(first); err != nil {
+				errUI.Errorf("%v", err)
+				return 1
+			}
 		}
-		out.List(listing(p))
-		return 0
+		errUI.Errorf("no global group %q", strings.TrimSuffix(group, ":"))
+		return 1
 	}
 
 	p, err := set.Project(ns)
@@ -94,6 +102,36 @@ func globalMain(stdout, stderr io.Writer, out, errUI *ui.UI, rest []string, opts
 		return 1
 	}
 	return runProject(p, rest, opts, stdout, stderr, out, errUI)
+}
+
+// listGlobalGroup prints one group's tasks and the groups nested in it.
+//
+// It takes an ADDRESS rather than a namespace because the two differ: a group
+// that only contains other groups — `global:work` with `parent: work` on
+// agents.yaml — has no file of its own, so its children are gathered rather
+// than refused. A namespace is listed through its own project.
+func listGlobalGroup(out *ui.UI, set *global.Set, address string) error {
+	var groups []ui.Group
+	if ns, _, ok := set.Find(address); ok {
+		if p, err := set.Project(ns); err == nil {
+			groups = groupsUnder(listing(p), address)
+		}
+	}
+	if len(groups) == 0 {
+		for _, group := range globalGroups(set) {
+			ns := strings.TrimPrefix(group, chorefile.GlobalPrefix)
+			p, err := set.Project(ns)
+			if err != nil {
+				continue
+			}
+			groups = append(groups, groupsUnder(listing(p), address)...)
+		}
+	}
+	if len(groups) == 0 {
+		return fmt.Errorf("no global group %q in %s", address, set.Dir)
+	}
+	out.List(groups)
+	return nil
 }
 
 func globalSuggest(set *global.Set, ns string) string {

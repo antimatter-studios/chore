@@ -150,6 +150,25 @@ func loadPath(path, globalNS string) (*chorefile.Project, error) {
 			return nil, fmt.Errorf("%s: `name:` is only meaningful in a file under global.d, where it must match the filename", e.file.Path)
 		}
 	}
+	if global && root.ParentGroup != "" {
+		// `parent:` nests this file's group under another group's address, so
+		// a group can be stacked where it is wanted rather than only where its
+		// filename puts it. Every prefix below moves with it, or the includes
+		// would stay where the file used to be.
+		if err := chorefile.CheckGroupName(root.ParentGroup); err != nil {
+			return nil, fmt.Errorf("%s: `parent:` %w", root.Path, err)
+		}
+		old := chorefile.GlobalPrefix + globalNS
+		next := chorefile.GlobalPrefix + root.ParentGroup + ":" + globalNS
+		// By INDEX, not by value: `for _, e := range entries` copies the
+		// entry, so the new prefix is written to the copy and thrown away —
+		// and only e.file.Namespace would move, because it is a pointer.
+		// That left the group under one name and its tasks under another.
+		for i := range entries {
+			entries[i].prefix = reprefix(entries[i].prefix, old, next)
+			entries[i].file.Namespace = reprefix(entries[i].file.Namespace, old, next)
+		}
+	}
 	for _, e := range entries {
 		e.file.Global = global
 	}
@@ -262,6 +281,12 @@ func load(req request) ([]entry, error) {
 		// Only the project's own file may ask: an included file is part of it,
 		// and asking from there would offer the include as a group of its own.
 		return nil, fmt.Errorf("%s: `register:` belongs on the project's own file, not on an included one", req.path)
+	}
+	if f.ParentGroup != "" && !strings.HasPrefix(req.prefix, chorefile.GlobalPrefix) {
+		// A project's groups are nested by the include that names them, which
+		// is where `parent:` goes. Accepting it here would nest the file's
+		// whole subtree above it, and a file included twice would nest twice.
+		return nil, fmt.Errorf("%s: `parent:` in a project is set on the include that names the group, not in the file", req.path)
 	}
 	if req.alias != "" {
 		if err := chorefile.CheckGroupName(req.alias); err != nil {
@@ -454,4 +479,17 @@ func qualify(prefix, name string) string {
 		return name
 	}
 	return prefix + ":" + name
+}
+
+// reprefix moves one namespace from old to next, so every prefix below a file
+// with `parent:` moves with it. Exact and descendant only: a namespace that
+// merely starts with the same letters is a different group.
+func reprefix(ns, old, next string) string {
+	switch {
+	case ns == old:
+		return next
+	case strings.HasPrefix(ns, old+":"):
+		return next + ns[len(old):]
+	}
+	return ns
 }

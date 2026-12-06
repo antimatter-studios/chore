@@ -390,12 +390,10 @@ func Main(args []string, stdout, stderr io.Writer) int {
 				errUI.Warnf("%q is a task in this project and also the group %s: — ran the task; `chore %s.` lists the group", rest[0], r.group, rest[0])
 				break
 			}
-			p, err := globalProject(globals, r.group)
-			if err != nil {
+			if err := listGlobalGroup(out, globals, r.group); err != nil {
 				errUI.Errorf("%v", err)
 				return 1
 			}
-			listGroup(out, p, r.group)
 			return 0
 		default:
 			if strings.HasSuffix(rest[0], ".") {

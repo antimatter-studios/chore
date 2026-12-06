@@ -152,6 +152,21 @@ import (
 // every file it includes — so a later change is a `frozen-mismatch` rather than
 // a silent substitution. Freezing again accepts the change. It covers the
 // taskfiles, not what a `cmd:` runs; for a whole tree, use a `git:` entry.
+//
+// ## Nesting a group: `parent:`
+//
+// A global file may sit under another group's address instead of `global`:
+//
+// ```yaml
+// # ~/.config/chore/global.d/agents.yaml
+// parent: work
+// ```
+//
+// Its tasks are then `global:work:agents:<task>`, so groups stack where they
+// are wanted rather than only where a filename puts them. The filename stays
+// the LAST segment, and everything the file includes moves with it. A group
+// that only CONTAINS others — `global:work` above — has no file of its own, so
+// listing it shows the groups nested in it.
 
 // Dir returns the directory global files are read from.
 //
@@ -210,16 +225,21 @@ func Load(dir string) (*Set, error) {
 		}
 		path := filepath.Join(dir, e.Name())
 		ns := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
-		if other, dup := set.Namespaces[ns]; dup {
-			// ssh.yaml and ssh.yml would both be `global:ssh:`, and which one won
-			// would depend on directory order. Name both.
-			return nil, fmt.Errorf("two files are both `global:%s:`: %s and %s", ns, other.Root.Path, path)
-		}
 		p, err := loader.LoadGlobal(path, ns)
 		if err != nil {
 			return nil, err
 		}
-		set.Namespaces[ns] = p
+		// Keyed by the namespace the file ENDED UP with, not by its filename:
+		// a `parent:` moves the whole group, so the filename is only its last
+		// segment. Keying by the filename would leave the group under one name
+		// and its tasks under another.
+		name := strings.TrimPrefix(p.Root.Namespace, chorefile.GlobalPrefix)
+		if other, dup := set.Namespaces[name]; dup {
+			// ssh.yaml and ssh.yml would both be `global:ssh:`, and which one
+			// won would depend on directory order. Name both.
+			return nil, fmt.Errorf("two files are both `global:%s:`: %s and %s", name, other.Root.Path, path)
+		}
+		set.Namespaces[name] = p
 	}
 	// Two groups claiming one alias under the SAME parent make a spelling with two
 	// meanings, and which one won would depend on map order. Name both. The global
@@ -389,4 +409,26 @@ func (s *Set) suggest() string {
 		return " — nothing is installed there"
 	}
 	return " — installed: " + strings.Join(names, ", ")
+}
+
+// Find locates the namespace an address belongs to, and the task after it.
+//
+// The LONGEST namespace wins, because a namespace can itself contain a colon:
+// `parent: work` on agents.yaml makes `global:work:agents`, so cutting at the
+// first colon would look for a namespace `work` that is only a container.
+func (s *Set) Find(address string) (ns, task string, ok bool) {
+	address = strings.TrimPrefix(address, chorefile.GlobalPrefix)
+	best := ""
+	for name := range s.Namespaces {
+		switch {
+		case address == name:
+			return name, "", true
+		case len(name) > len(best) && strings.HasPrefix(address, name+":"):
+			best = name
+		}
+	}
+	if best == "" {
+		return "", "", false
+	}
+	return best, address[len(best)+1:], true
 }
