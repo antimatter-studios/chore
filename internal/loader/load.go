@@ -258,6 +258,11 @@ func load(req request) ([]entry, error) {
 		// one won would depend on load order.
 		return nil, fmt.Errorf("%s: only a file under global.d has a group to alias — a project's group is named by its include", req.path)
 	}
+	if f.Register && req.parent != nil {
+		// Only the project's own file may ask: an included file is part of it,
+		// and asking from there would offer the include as a group of its own.
+		return nil, fmt.Errorf("%s: `register:` belongs on the project's own file, not on an included one", req.path)
+	}
 	if req.alias != "" {
 		if err := chorefile.CheckGroupName(req.alias); err != nil {
 			return nil, fmt.Errorf("%s: include alias %q %w", req.path, req.alias, err)

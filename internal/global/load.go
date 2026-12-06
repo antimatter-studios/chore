@@ -129,6 +129,19 @@ import (
 // `global.d` file already claims; `chore --unregister <name>` removes it. A
 // project cannot register itself — only this file is read.
 //
+// A project may ASK to be offered, by declaring `register:` in its own file.
+// Running a task from its own root then offers once to register it:
+//
+// ```yaml
+// register: true
+// ```
+//
+// A refusal is remembered, keyed on the resolved path — so moving the project
+// asks once more, and `--register` re-opens it. `--yes` never answers the
+// offer, because it confirms what a task asks and must not install a repository
+// machine-wide, and there is never a question without a terminal or from a
+// subdirectory.
+//
 // **A registered group that cannot be loaded is a state, not a failure.** Every
 // global file is attached to every run, so a broken one would otherwise take
 // every task on the machine away. `chore global` shows `missing`, `broken`,
@@ -213,7 +226,13 @@ func Load(dir string) (*Set, error) {
 	// root is the parent of every global file's group, so they are siblings.
 	aliases := map[string]string{}
 	for _, ns := range slices.Sorted(maps.Keys(set.Namespaces)) {
-		alias := set.Namespaces[ns].Root.Alias
+		p := set.Namespaces[ns]
+		if p.Root.Register {
+			// A file here is already machine-wide, so asking to be offered is a
+			// question nobody can answer: refuse it rather than ignore it.
+			return nil, fmt.Errorf("%s: `register:` is for a project's file — this one is already `global:%s:`", p.Root.Path, ns)
+		}
+		alias := p.Root.Alias
 		if alias == "" {
 			continue
 		}
@@ -353,7 +372,9 @@ func (s *Set) Check(w io.Writer) int {
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.Registered)) {
 		st := s.Registered[name]
-		if st.Problem == "" {
+		if st.Problem == "" || st.Problem == "declined" {
+			// A refusal is a decision, not a problem: `--check` asks whether
+			// everything that SHOULD load does, and a declined group should not.
 			continue
 		}
 		fmt.Fprintf(w, "global:%-20s %s  %s\n", name, st.Problem, st.Path)

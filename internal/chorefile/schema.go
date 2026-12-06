@@ -69,6 +69,11 @@ type File struct {
 	// shorter spelling of the same address. Only a global file declares one —
 	// a project's group is named by its include, which is one declaration site.
 	Alias string `yaml:"alias"`
+	// Register asks to be offered as a global group when a task in this project
+	// is run from its own root: its tasks would then answer from any
+	// directory. A REQUEST, not a grant — only the person running it can say
+	// yes, and `--register` is the same answer without the question.
+	Register bool `yaml:"register"`
 
 	// Set by the loader, not the YAML.
 	Path string `yaml:"-"` // absolute path to this file

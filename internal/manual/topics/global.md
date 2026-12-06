@@ -105,6 +105,19 @@ global:
 `global.d` file already claims; `chore --unregister <name>` removes it. A
 project cannot register itself — only this file is read.
 
+A project may ASK to be offered, by declaring `register:` in its own file.
+Running a task from its own root then offers once to register it:
+
+```yaml
+register: true
+```
+
+A refusal is remembered, keyed on the resolved path — so moving the project
+asks once more, and `--register` re-opens it. `--yes` never answers the
+offer, because it confirms what a task asks and must not install a repository
+machine-wide, and there is never a question without a terminal or from a
+subdirectory.
+
 **A registered group that cannot be loaded is a state, not a failure.** Every
 global file is attached to every run, so a broken one would otherwise take
 every task on the machine away. `chore global` shows `missing`, `broken`,
