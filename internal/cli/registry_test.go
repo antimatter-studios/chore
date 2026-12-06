@@ -358,3 +358,55 @@ func TestFreezeRefusesABrokenGroup(t *testing.T) {
 	checkCode(t, got, 1)
 	checkContains(t, got, "stderr", got.stderr, "cannot be frozen")
 }
+
+// `--check` answers "is everything fine?" about this project and the machine's
+// own files, without running anything.
+func TestCheckSaysWhenEverythingIsFine(t *testing.T) {
+	freshConfig(t)
+	src := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  status:\n    cmd: echo ok\n",
+	})
+	installRegistry(t, fmt.Sprintf("global:\n  demo:\n    file: %s/chores.yml\n", src))
+	dir := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  build:\n    cmd: echo built\n",
+	})
+
+	got := runMain(t, dir, "--check")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "project  ok", "global:demo", "ok")
+}
+
+func TestCheckFailsOnABrokenProject(t *testing.T) {
+	freshConfig(t)
+	dir := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  t:\n    route: nope\n    cmd: [true]\n",
+	})
+
+	got := runMain(t, dir, "--check")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "project")
+}
+
+// A degraded registered group is worth knowing about when inspection is what was
+// ASKED for — unlike a run, where it must not stop anything.
+func TestCheckFailsOnADegradedRegisteredGroup(t *testing.T) {
+	freshConfig(t)
+	installRegistry(t, "global:\n  gone:\n    file: /nonexistent/x.yml\n")
+
+	got := runMain(t, t.TempDir(), "--check")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stdout", got.stdout, "global:gone", "missing")
+}
+
+func TestCheckRunsNothing(t *testing.T) {
+	freshConfig(t)
+	dir := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  write:\n    cmd: echo made > made.txt\n",
+	})
+
+	got := runMain(t, dir, "--check")
+	checkCode(t, got, 0)
+	if _, err := os.Stat(filepath.Join(dir, "made.txt")); err == nil {
+		t.Error("--check ran a task")
+	}
+}

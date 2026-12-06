@@ -123,8 +123,25 @@ var BuildDate = ""
 //         --no-color     plain output (also: NO_COLOR, or a non-terminal)
 //         --no-lifecycle turn off hooks for this run — see `chore help hooks`
 //     -y, --yes          answer every `confirm:` with yes, in advance
+//         --register F   register F as global.<name>, with --as <name>
+//         --unregister N remove that registered group
+//         --freeze N     accept a registered group at its current content
+//         --check        load everything and report what does not, without running
 //     -h, --help         usage, or a task's own help when a task is named
 //         --version      print the version
+//
+// ## A project elsewhere: --register
+//
+// `--register <file> --as <name>` records a taskfile that stays in its project
+// as a global group, so `chore global.<name>.<task>` answers from anywhere and
+// editing that project is visible immediately. `--unregister <name>` removes it.
+// Both edit `~/.config/chore/config.yaml` and neither runs a task; a project
+// cannot register itself, because only this file is read.
+//
+// `--freeze` records the group's content — the file and every file it includes
+// — so a later change is a `frozen-mismatch` state rather than a silent
+// substitution. `--check` loads this project and every global file and reports
+// what does not load, without running anything. See `chore help global`.
 //
 // `--file` also accepts `--taskfile`, and `--no-color` accepts `--no-colour`.
 // `--yes` is also read from `CHORE_YES`, for a caller whose command line you do
@@ -196,6 +213,7 @@ flags:
       --register <f> register a taskfile as global.<name>, with --as <name>
       --unregister <n>  remove a registered group
       --freeze <n>      accept a registered group at its current content
+      --check           load everything and report what does not, without running
   -h, --help        this text
       --version     print the version
 
@@ -276,6 +294,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	// before any taskfile is looked for, and they work from any directory.
 	if opts.register != "" || opts.unregister != "" || opts.freeze != "" {
 		return manageRegistry(out, errUI, opts)
+	}
+	if opts.check {
+		return checkAll(out, errUI, opts)
 	}
 
 	// `chore help [topic]` reads the built-in manual, and does so BEFORE a
@@ -513,6 +534,45 @@ func manageRegistry(out, errUI *ui.UI, opts options) int {
 	return 0
 }
 
+// checkAll loads this project and the machine's own files, and reports what does
+// not load, without running anything.
+//
+// Its whole purpose is answering "is everything fine?", so anything that is not
+// ok exits 1 — including a registered group that is merely degraded. That is
+// the one place a degraded group should fail: inspection is asked for, and an
+// unrelated task run is not.
+func checkAll(out, errUI *ui.UI, opts options) int {
+	code := 0
+
+	if path, err := findTaskfile(opts.file); err != nil {
+		out.Dim("project  none here")
+	} else if _, err := loader.Load(path); err != nil {
+		errUI.Errorf("project  %s\n%v", path, err)
+		code = 1
+	} else {
+		out.Dim("project  ok  %s", path)
+	}
+
+	dir, err := effectiveGlobalDir()
+	if err != nil {
+		errUI.Errorf("%v", err)
+		return 1
+	}
+	set, err := global.Load(dir)
+	if err != nil {
+		errUI.Errorf("global  %s\n%v", dir, err)
+		return 1
+	}
+	if err := global.AttachRegistry(set); err != nil {
+		errUI.Errorf("global  %s\n%v", dir, err)
+		code = 1
+	}
+	if bad := set.Check(out.Writer()); bad > 0 {
+		code = 1
+	}
+	return code
+}
+
 // runProject is THE task invocation path: a project's tasks and a global file's
 // both come through here, so there is one way arguments are bound, one --help,
 // one --dry, and one way an interrupt is reported.
@@ -721,6 +781,9 @@ type options struct {
 	// freeze records a registered group's content, so a later change to it is
 	// a state rather than a silent substitution.
 	freeze string
+	// check loads everything and reports what does not load, without running
+	// anything: it is how a project or a registry entry is inspected.
+	check bool
 	// dashDash records that `--` was typed at all. cliArgs alone cannot say:
 	// `chore t --` and `chore t` both leave it empty, and a passthrough task has
 	// to know where the `--` stood to decide whose it was.
@@ -782,6 +845,8 @@ func parseFlags(args []string) (options, []string, error) {
 				return o, nil, err
 			}
 			o.unregister = v
+		case "check":
+			o.check = true
 		case "freeze":
 			v, err := need()
 			if err != nil {

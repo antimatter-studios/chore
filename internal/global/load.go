@@ -341,6 +341,27 @@ func (s *Set) ListNamespaces(w io.Writer) {
 	}
 }
 
+// Check prints every group's state and returns how many are not ok.
+//
+// A group under global.d has no state to print but `ok`: it is strict, and one
+// that failed would have failed the load. A registered group is somebody
+// else's, so its problem is a line here rather than a failure for every run.
+func (s *Set) Check(w io.Writer) int {
+	bad := 0
+	for _, name := range slices.Sorted(maps.Keys(s.Namespaces)) {
+		fmt.Fprintf(w, "global:%-20s ok  %s\n", name, s.Namespaces[name].Root.Path)
+	}
+	for _, name := range slices.Sorted(maps.Keys(s.Registered)) {
+		st := s.Registered[name]
+		if st.Problem == "" {
+			continue
+		}
+		fmt.Fprintf(w, "global:%-20s %s  %s\n", name, st.Problem, st.Path)
+		bad++
+	}
+	return bad
+}
+
 func (s *Set) suggest() string {
 	names := slices.Sorted(maps.Keys(s.Namespaces))
 	if len(names) == 0 {
