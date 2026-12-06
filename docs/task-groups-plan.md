@@ -53,11 +53,15 @@ Terms, one word each:
 
 ## D. Acceptance — `frozen`
 
-- [ ] `frozen: sha256:…` over the load closure, not just the root file
-- [ ] A mismatch is a state, not a failure: unrelated runs proceed
-- [ ] `--freeze` records, `--refreeze` replaces
-- [ ] Document that a `link:` freeze covers the definition, not what a `cmd:` runs
-- [ ] A `git:` freeze with a resolved sha covers the whole tree
+- [x] `frozen: sha256:…` over the **load closure**, not just the root file
+- [x] A mismatch is a state, not a failure: unrelated runs proceed, and the
+      failure lands on the invocation that needs the group
+- [x] `--freeze` records it, and running it again accepts a wanted change
+- [x] Documented that a `link:` freeze covers the taskfile closure, not what a
+      `cmd:` runs
+- [ ] A `git:` freeze whose resolved sha covers the whole tree — with the
+      `git:` source, since a fetched entry is what has a tree to hash
+- [ ] `--check` and `--diff`
 
 ## E. Consent
 
