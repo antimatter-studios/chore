@@ -16,8 +16,25 @@ summary: every flag chore itself takes
         --no-color     plain output (also: NO_COLOR, or a non-terminal)
         --no-lifecycle turn off hooks for this run — see `chore help hooks`
     -y, --yes          answer every `confirm:` with yes, in advance
+        --register F   register F as global.<name>, with --as <name>
+        --unregister N remove that registered group
+        --freeze N     accept a registered group at its current content
+        --check        load everything and report what does not, without running
     -h, --help         usage, or a task's own help when a task is named
         --version      print the version
+
+## A project elsewhere: --register
+
+`--register <file> --as <name>` records a taskfile that stays in its project
+as a global group, so `chore global.<name>.<task>` answers from anywhere and
+editing that project is visible immediately. `--unregister <name>` removes it.
+Both edit `~/.config/chore/config.yaml` and neither runs a task; a project
+cannot register itself, because only this file is read.
+
+`--freeze` records the group's content — the file and every file it includes
+— so a later change is a `frozen-mismatch` state rather than a silent
+substitution. `--check` loads this project and every global file and reports
+what does not load, without running anything. See `chore help global`.
 
 `--file` also accepts `--taskfile`, and `--no-color` accepts `--no-colour`.
 `--yes` is also read from `CHORE_YES`, for a caller whose command line you do

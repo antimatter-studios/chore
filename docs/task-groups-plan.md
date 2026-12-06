@@ -72,10 +72,12 @@ Terms, one word each:
 
 ## F. Inspection
 
-- [ ] `chore --check` — everything
-- [ ] `chore global --check` — registered groups only
-- [ ] `chore <group> --check` — one group
-- [ ] `chore --diff <group>` — what changed since it last loaded
+- [x] `chore --check` — everything: this project and every global file, without running anything
+- [ ] `chore global --check` / `chore <group> --check` — one group
+- [ ] `chore --diff <group>` — what changed since it last loaded, which needs
+      a last-seen record beside the frozen one
+- [ ] `--check` and `--diff` are flags, not tasks: built-ins must never take a
+      name out of the task namespace
 
 ## G. Variables
 
