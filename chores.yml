@@ -41,7 +41,13 @@ tasks:
   test:
     desc: Run the tests with the race detector
     cmds:
-      - go test -race -count=1 ./...
+      # CHORE= is cleared so this matches CI. chore exports CHORE=1 to every
+      # task script, and Invoke reads that as "chore calling itself" — the one
+      # case where it deliberately does NOT refuse an internal task from the
+      # command line. Without this, `chore test` failed
+      # TestGlobalInternalTaskIsRefused on main while CI's own `go test` passed,
+      # and a task that reports a failure CI cannot see is worse than no task.
+      - CHORE= go test -race -count=1 ./...
 
   test:installed:
     desc: Run the curated examples against the built binary rather than the library
@@ -50,7 +56,9 @@ tasks:
       # Same goldens as `chore test`, driven through the artifact people install.
       # A difference between the two is a packaging fault — a missing embed, a
       # bad stamp — which an in-process test cannot see by construction.
-      - CHORE_BIN="$PWD/bin/chore" go test ./examples -count=1
+      # CHORE= is cleared for the same reason as above: the binary under test
+      # must not think chore is calling it.
+      - CHORE= CHORE_BIN="$PWD/bin/chore" go test ./examples -count=1
 
   lint:
     desc: gofmt and vet
