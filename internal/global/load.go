@@ -134,8 +134,16 @@ func Dir() (string, error) {
 type Set struct {
 	Dir string
 	// Namespaces are keyed by filename without its extension: the word between
-	// `global:` and the task.
+	// `global:` and the task. A registered group is keyed by the name its entry
+	// gives it, so one map serves both sources.
 	Namespaces map[string]*chorefile.Project
+	// Registered records the groups that came from config.yaml and how each one
+	// loaded. A group under global.d is deliberately absent: it is strict, and a
+	// file there that fails to load is an error for the whole run.
+	//
+	// A registered file is somebody else's, so failing to load is a state to
+	// show rather than a reason to take every task on the machine away.
+	Registered map[string]State
 }
 
 // Load reads every file in dir. A missing directory is not an error — having
@@ -143,7 +151,7 @@ type Set struct {
 // present and wrong IS one, because a namespace that silently failed to load is
 // a command that has stopped existing without saying so.
 func Load(dir string) (*Set, error) {
-	set := &Set{Dir: dir, Namespaces: map[string]*chorefile.Project{}}
+	set := &Set{Dir: dir, Namespaces: map[string]*chorefile.Project{}, Registered: map[string]State{}}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -249,18 +257,42 @@ func (s *Set) Tasks(ns string) ([]*chorefile.Task, error) {
 
 // ListNamespaces answers `chore global:` — what is installed on this machine.
 func (s *Set) ListNamespaces(w io.Writer) {
-	if len(s.Namespaces) == 0 {
+	names := make(map[string]bool, len(s.Namespaces)+len(s.Registered))
+	for ns := range s.Namespaces {
+		names[ns] = true
+	}
+	for ns := range s.Registered {
+		names[ns] = true
+	}
+	if len(names) == 0 {
 		fmt.Fprintf(w, "no global tasks in %s\n", s.Dir)
 		fmt.Fprintf(w, "\nEach file there is a taskfile, and its name is what follows `global:`.\n")
 		return
 	}
 	fmt.Fprintf(w, "global tasks in %s\n\n", s.Dir)
-	for _, ns := range slices.Sorted(maps.Keys(s.Namespaces)) {
+	healthy := ""
+	for _, ns := range slices.Sorted(maps.Keys(names)) {
+		if st, ok := s.Registered[ns]; ok && st.Problem != "" {
+			// A registered group that did not load is shown as a state, not
+			// hidden: a task that stopped existing without saying so is the
+			// failure this listing exists to prevent.
+			fmt.Fprintf(w, "  %-20s %s (%s)\n", chorefile.GlobalPrefix+ns+":", st.Problem, st.Path)
+			continue
+		}
+		if healthy == "" {
+			healthy = ns
+		}
 		p := s.Namespaces[ns]
 		tasks, _ := s.Tasks(ns)
-		fmt.Fprintf(w, "  %-20s %d task(s), %d route(s)\n", chorefile.GlobalPrefix+ns+":", len(tasks), len(p.Root.Routes))
+		source := ""
+		if _, ok := s.Registered[ns]; ok {
+			source = "  registered"
+		}
+		fmt.Fprintf(w, "  %-20s %d task(s), %d route(s)%s\n", chorefile.GlobalPrefix+ns+":", len(tasks), len(p.Root.Routes), source)
 	}
-	fmt.Fprintf(w, "\nlist one with: chore global:%s:\n", slices.Sorted(maps.Keys(s.Namespaces))[0])
+	if healthy != "" {
+		fmt.Fprintf(w, "\nlist one with: chore global:%s:\n", healthy)
+	}
 }
 
 func (s *Set) suggest() string {

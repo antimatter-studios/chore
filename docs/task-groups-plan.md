@@ -1,0 +1,93 @@
+# Task groups — plan and progress
+
+A name on the command line is either a **task** to run or a **group** to list.
+The group is the container a task lives in: the file that declares it, or the
+prefix its address shares with its neighbours. Group metadata (alias, parent,
+source, acceptance) lives at the **declaration site** — the registry entry, the
+include entry, or the file's own top level — never on the shared parse.
+
+Terms, one word each:
+
+- **group** — an address prefix with tasks beneath it. Replaces "namespace" in docs.
+- **address** — the dotted path to a group or task.
+- **file** — a source on disk. Declares tasks and group metadata; proves nothing about grouping.
+- **project** — the load root chore starts from. Contains groups; is not itself a group.
+
+## A. Address resolution — done
+
+- [x] Dotted name resolves to a task or a group
+- [x] Task wins; a group of the same name is reported on stderr
+- [x] A trailing dot is only necessary when a task and group share a name
+- [x] Group = any address prefix with tasks beneath it (so a task-key prefix works)
+- [x] Project groups listable, not just global ones
+- [x] `chore global` lists the global groups
+- [x] Redundant trailing dot names the task instead of `no task "db."`
+
+## B. Registry core — done (file: only)
+
+- [x] `$XDG_CONFIG_HOME/chore/config.yaml` with a `global:` map
+- [x] `file:` entries loaded as global groups, by entry name
+- [x] Registered groups are tolerant: missing/broken is a state, not a failure
+- [x] `chore global` shows each registered group's state, path, and that it is registered
+- [x] A registry name that a `global.d` file already claims is refused
+- [x] A `global:` registry name with a dot is refused: a dot separates an
+      address, so a registered name is one segment (`parent:` is how nesting is
+      written). Task names still use `:` and `.` freely — this applies only to
+      `config.yaml`.
+- [ ] `dir:` entries — deferred, because a child named `entry.file` would make
+      `global.entry` ambiguous with a nested address. It needs `parent:` first.
+- [ ] `--register <file> --as <name>` / `--unregister <name>`
+
+## C. Group identity — alias and parent
+
+- [ ] `alias:` on the registry entry, the include entry, and a file's top level
+- [ ] Alias expansion before resolution; `g.a` is `global.agents`
+- [ ] A real group or task name always beats an alias
+- [ ] Two groups claiming one alias is a load error
+- [ ] `parent:` names an address prefix, not a file
+- [ ] Project include `parent:` first; global `parent:` needs the group index
+- [ ] A project may not name a `global:` parent — only registration puts a group there
+
+## D. Acceptance — `frozen`
+
+- [ ] `frozen: sha256:…` over the load closure, not just the root file
+- [ ] A mismatch is a state, not a failure: unrelated runs proceed
+- [ ] `--freeze` records, `--refreeze` replaces
+- [ ] Document that a `link:` freeze covers the definition, not what a `cmd:` runs
+- [ ] A `git:` freeze with a resolved sha covers the whole tree
+
+## E. Consent
+
+- [ ] In-band prompt only when the project root is the CWD
+- [ ] Never without a TTY; `--yes` never answers it
+- [ ] A decline is a `disabled: true` entry keyed on the resolved path
+- [ ] `--register` re-opens a decline
+
+## F. Inspection
+
+- [ ] `chore --check` — everything
+- [ ] `chore global --check` — registered groups only
+- [ ] `chore <group> --check` — one group
+- [ ] `chore --diff <group>` — what changed since it last loaded
+
+## G. Variables
+
+- [ ] `{{.TASK}}` is the task's own name, not its address (matches the docs already)
+- [ ] `{{.GROUP}}` is the group address
+- [ ] `{{.ADDRESS}}` is the old value of `{{.TASK}}`
+- [ ] `{{.INVOKED_AS}}` is the spelling used on the command line
+
+## H. Cleanup
+
+- [ ] Split `File` into immutable content and per-site binding
+- [ ] Stop `register` mutating `Task.Name` and `Task.File`; index instead
+- [ ] Delete `global.ListTasks` (dead since `listing()` became the only renderer)
+- [ ] One parse per file, even when it is both the project and a registered group
+
+## Rules that hold throughout
+
+- A project may request registration; only the user grants it.
+- A degraded group is reported, never fatal to unrelated runs; the failure lands
+  on the invocation that needs it.
+- A `global.d` file failing is a bug (strict). A registered file failing is an
+  environment change (tolerant).

@@ -1,0 +1,244 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/antimatter-studios/chore/internal/global"
+)
+
+// installRegistry writes the machine's config.yaml for one test and removes it
+// afterwards, so no test sees another's registrations.
+func installRegistry(t *testing.T, body string) {
+	t.Helper()
+	path, err := global.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(path) })
+}
+
+// A registered group is a reference, not a copy: the file stays in its project,
+// and its tasks answer from any directory.
+func TestARegisteredGroupRunsFromAnywhere(t *testing.T) {
+	src := writeTree(t, map[string]string{
+		"chores.yml": "version: '3'\ntasks:\n  status:\n    desc: where it is\n    cmd: echo registered\n",
+	})
+	installRegistry(t, fmt.Sprintf("global:\n  antimatter-vps:\n    file: %s/chores.yml\n", src))
+
+	got := runMain(t, t.TempDir(), "global.antimatter-vps.status")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "registered")
+
+	// The group's own listing, without the trailing dot.
+	got = runMain(t, t.TempDir(), "global.antimatter-vps")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "global:antimatter-vps:status", "where it is")
+}
+
+// A registered file that has gone is a state, not a failure: the rest of the
+// machine's tasks still run, and the failure lands on the invocation that needs
+// it.
+func TestAMissingRegisteredGroupIsAStateNotAFailure(t *testing.T) {
+	installRegistry(t, "global:\n  gone:\n    file: /nonexistent/chores.yml\n")
+	dir := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  build:\n    cmd: echo built\n",
+	})
+
+	got := runMain(t, dir, "build")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "built")
+	checkNotContains(t, got, "stderr", got.stderr, "chore:")
+
+	got = runMain(t, dir, "global")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "global:gone", "missing")
+
+	got = runMain(t, dir, "global.gone.status")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "global group \"gone\" is missing")
+}
+
+// A registered file that no longer loads is the same kind of state.
+func TestABrokenRegisteredGroupIsAStateNotAFailure(t *testing.T) {
+	src := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  t:\n    route: nope\n    cmd: echo x\n",
+	})
+	installRegistry(t, fmt.Sprintf("global:\n  broken:\n    file: %s/chores.yml\n", src))
+	dir := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  build:\n    cmd: echo built\n",
+	})
+
+	got := runMain(t, dir, "build")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "built")
+
+	got = runMain(t, dir, "global")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "global:broken", "broken")
+
+	got = runMain(t, dir, "global.broken.t")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, `global group "broken" is broken`, "route: nope")
+}
+
+// Two sources claiming one name is refused with both paths, rather than decided
+// by read order.
+func TestARegisteredNameGlobalDAlreadyClaimsIsRefused(t *testing.T) {
+	installGlobal(t, map[string]string{
+		"agents.yaml": "tasks:\n  next:\n    cmd: echo next\n",
+	})
+	src := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  next:\n    cmd: echo other\n",
+	})
+	installRegistry(t, fmt.Sprintf("global:\n  agents:\n    file: %s/chores.yml\n", src))
+
+	got := runMain(t, t.TempDir(), "global")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "agents", "cannot share a name")
+}
+
+// A group name is one segment: a dot would read as a nested address, and the
+// two would be impossible to tell apart.
+func TestAGroupNameWithADotIsRefused(t *testing.T) {
+	src := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  next:\n    cmd: echo next\n",
+	})
+	installRegistry(t, fmt.Sprintf("global:\n  dotted.name:\n    file: %s/chores.yml\n", src))
+
+	got := runMain(t, t.TempDir(), "global")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "may not contain a dot")
+}
+
+// freshConfig points XDG_CONFIG_HOME at an empty tree, so a test's registrations
+// do not leak into another's.
+func freshConfig(t *testing.T) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+}
+
+// Register is a reference: the file stays in its project and answers from any
+// directory. Unregister takes it back.
+func TestRegisterThenUnregister(t *testing.T) {
+	freshConfig(t)
+	src := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  status:\n    cmd: echo registered-now\n",
+	})
+	dir := t.TempDir()
+
+	got := runMain(t, dir, "--register", src+"/chores.yml", "--as", "demo")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "global.demo")
+
+	got = runMain(t, dir, "global.demo.status")
+	checkCode(t, got, 0)
+	checkContains(t, got, "stdout", got.stdout, "registered-now")
+
+	got = runMain(t, dir, "--unregister", "demo")
+	checkCode(t, got, 0)
+
+	got = runMain(t, dir, "global.demo.status")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "no global task or group")
+}
+
+func TestRegisterNeedsAName(t *testing.T) {
+	freshConfig(t)
+	src := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  t:\n    cmd: echo t\n",
+	})
+
+	got := runMain(t, t.TempDir(), "--register", src+"/chores.yml")
+	checkCode(t, got, 2)
+	checkContains(t, got, "stderr", got.stderr, "--as")
+}
+
+func TestRegisterRefusesAMissingFile(t *testing.T) {
+	freshConfig(t)
+
+	got := runMain(t, t.TempDir(), "--register", "/nonexistent/x.yml", "--as", "demo")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "no such file")
+}
+
+// A name global.d already claims is refused when registering, so the collision
+// never reaches load and never gets decided by read order.
+func TestRegisterRefusesANameGlobalDClaims(t *testing.T) {
+	installGlobal(t, map[string]string{
+		"agents.yaml": "tasks:\n  next:\n    cmd: echo next\n",
+	})
+	freshConfig(t)
+	src := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  next:\n    cmd: echo other\n",
+	})
+
+	got := runMain(t, t.TempDir(), "--register", src+"/chores.yml", "--as", "agents")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "cannot share a name")
+}
+
+func TestRegisterTwiceIsRefused(t *testing.T) {
+	freshConfig(t)
+	src := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  t:\n    cmd: echo t\n",
+	})
+	dir := t.TempDir()
+
+	got := runMain(t, dir, "--register", src+"/chores.yml", "--as", "demo")
+	checkCode(t, got, 0)
+
+	got = runMain(t, dir, "--register", src+"/chores.yml", "--as", "demo")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "already registered")
+}
+
+func TestUnregisterRefusesAnUnknownName(t *testing.T) {
+	freshConfig(t)
+
+	got := runMain(t, t.TempDir(), "--unregister", "nope")
+	checkCode(t, got, 1)
+	checkContains(t, got, "stderr", got.stderr, "not registered")
+}
+
+// The config is the user's file: registering edits the tree, so comments and
+// the sections chore does not read survive.
+func TestRegisterKeepsTheRestOfTheConfig(t *testing.T) {
+	freshConfig(t)
+	path, err := global.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "# keep me\nversion: '1'\nconfig:\n  theme: dark\nglobal: {}\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src := writeTree(t, map[string]string{
+		"chores.yml": "tasks:\n  t:\n    cmd: echo t\n",
+	})
+
+	got := runMain(t, t.TempDir(), "--register", src+"/chores.yml", "--as", "demo")
+	checkCode(t, got, 0)
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"# keep me", "theme: dark", "global:", "demo:"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("config lost %q:\n%s", want, data)
+		}
+	}
+}

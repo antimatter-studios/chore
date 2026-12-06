@@ -239,6 +239,20 @@ func (u *UI) Errorf(format string, a ...any) {
 	fmt.Fprintf(u.w, "%s %s\n", u.errWord.Render("chore:"), msg)
 }
 
+// Warnf writes a note that changes nothing about what ran, only what the reader
+// should know about it — a name that is both a task and a group, and which one
+// this run chose. Stderr, because stdout is the task's own answer, and prefixed
+// like every other diagnostic so it is greppable in a log. Deliberately not
+// written in the error colour: nothing failed.
+func (u *UI) Warnf(format string, a ...any) {
+	msg := fmt.Sprintf(format, a...)
+	if u.plain {
+		fmt.Fprintf(u.w, "chore: warning: %s\n", msg)
+		return
+	}
+	fmt.Fprintf(u.w, "%s %s\n", u.dim.Render("chore:"), "warning: "+msg)
+}
+
 // Dim writes a line that is present but should not compete — the note about
 // reading a Taskfile.yml, or a --dry echo.
 func (u *UI) Dim(format string, a ...any) {
