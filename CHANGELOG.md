@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.25.0
 
 - **Route hops can be templates.** A hop's `host:`, `user:` and `port:` are
   rendered when the route is used, in the task's scope, so a route can read its
