@@ -1,5 +1,5 @@
 <!-- Generated from `chore:manual` comments. Do not edit; run `chore manual`. -->
-<!-- sources: internal/fingerprint/fingerprint.go:138 -->
+<!-- sources: internal/fingerprint/fingerprint.go:152 -->
 ---
 title: Skipping work that is done
 summary: sources, generates, status, and --force

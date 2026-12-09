@@ -201,6 +201,29 @@ func (s *Scope) Resolve(ctx context.Context, vars map[string]chorefile.Var, cap 
 // Each list item and map value is rendered on its own, against the same scope a
 // string var would be.
 func (s *Scope) ResolveValues(ctx context.Context, vars map[string]chorefile.Var, cap Capturer) (map[string]Value, error) {
+	return s.resolveValues(ctx, vars, cap, false)
+}
+
+// ResolveEnv is Resolve for an `env:` block, whose values chore hands to the
+// child process itself: `$VAR` in a value is expanded here, in the task's scope,
+// because no shell will see it before the child does. A `sh:` env value is a
+// script, and its `$` stays the shell's.
+//
+// A `vars:` block is NOT expanded: a var is an indirection that may feed a shell
+// or a path, so no one environment is right for it where it is written.
+func (s *Scope) ResolveEnv(ctx context.Context, vars map[string]chorefile.Var, cap Capturer) (map[string]string, error) {
+	values, err := s.resolveValues(ctx, vars, cap, true)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(values))
+	for k, v := range values {
+		out[k] = v.String()
+	}
+	return out, nil
+}
+
+func (s *Scope) resolveValues(ctx context.Context, vars map[string]chorefile.Var, cap Capturer, expand bool) (map[string]Value, error) {
 	out := make(map[string]Value, len(vars))
 	if len(vars) == 0 {
 		return out, nil
@@ -214,7 +237,7 @@ func (s *Scope) ResolveValues(ctx context.Context, vars map[string]chorefile.Var
 	g := graph.New()
 	for _, name := range graph.Sorted(vars) {
 		g.Describe("var:"+name, name)
-		refs, err := varReferences(vars[name])
+		refs, err := varReferences(vars[name], expand)
 		if err != nil {
 			return nil, fmt.Errorf("var %s: %w", name, err)
 		}
@@ -243,7 +266,7 @@ func (s *Scope) ResolveValues(ctx context.Context, vars map[string]chorefile.Var
 	for len(pending) > 0 {
 		progressed := false
 		for _, name := range slices.Sorted(maps.Keys(pending)) {
-			refs, err := varReferences(vars[name])
+			refs, err := varReferences(vars[name], expand)
 			if err != nil {
 				return nil, fmt.Errorf("var %s: %w", name, err)
 			}
@@ -251,7 +274,7 @@ func (s *Scope) ResolveValues(ctx context.Context, vars map[string]chorefile.Var
 				continue
 			}
 
-			val, err := cur.resolveOne(ctx, vars[name], cap)
+			val, err := cur.resolveOne(ctx, vars[name], cap, expand)
 			if err != nil {
 				return nil, fmt.Errorf("var %s: %w", name, err)
 			}
@@ -273,7 +296,7 @@ func (s *Scope) ResolveValues(ctx context.Context, vars map[string]chorefile.Var
 
 // resolveOne renders one var against s: each element of a collection, or the
 // var's text — running it, for `sh:`.
-func (s *Scope) resolveOne(ctx context.Context, v chorefile.Var, cap Capturer) (Value, error) {
+func (s *Scope) resolveOne(ctx context.Context, v chorefile.Var, cap Capturer, expand bool) (Value, error) {
 	if v.File != "" {
 		path, err := s.Render(v.File)
 		if err != nil {
@@ -303,6 +326,12 @@ func (s *Scope) resolveOne(ctx context.Context, v chorefile.Var, cap Capturer) (
 	}
 
 	text, isSh := source(v)
+	if expand && !isSh {
+		var err error
+		if text, err = ExpandOutsideTemplates("value", text, s.Get); err != nil {
+			return Value{}, err
+		}
+	}
 	val, err := s.Render(text)
 	if err != nil {
 		return Value{}, err
@@ -339,8 +368,8 @@ func (s *Scope) renderEach(texts []string) ([]string, error) {
 
 // varReferences returns the variable names a var reads, across every element of
 // a collection.
-func varReferences(v chorefile.Var) ([]string, error) {
-	var texts []string
+func varReferences(v chorefile.Var, expand bool) ([]string, error) {
+	var texts, out []string
 	switch v.Kind {
 	case chorefile.VarList:
 		texts = v.List
@@ -349,10 +378,14 @@ func varReferences(v chorefile.Var) ([]string, error) {
 			texts = append(texts, e.Value)
 		}
 	default:
-		text, _ := source(v)
+		text, isSh := source(v)
 		texts = []string{text}
+		if expand && !isSh {
+			// `$NAME` reads a sibling as surely as `{{.NAME}}` does, so it orders
+			// the block the same way.
+			out = append(out, dollarNames(text)...)
+		}
 	}
-	var out []string
 	for _, text := range texts {
 		refs, err := references(text)
 		if err != nil {

@@ -1003,6 +1003,45 @@ func indentScript(script string) string {
 //
 // Every variable whose name can be one is also exported to the script as an
 // environment variable, so `$CONFIG` and `{{.CONFIG}}` are the same value.
+//
+// ## `$VAR` in values chore reads itself
+//
+// A shell expands `$VAR` in the text it runs. Some values are read by chore and
+// never reach a shell, so chore expands `$` there instead, in the task's scope
+// (its variables over chore's environment):
+//
+// ```
+// dir:                      the task's directory
+// env:                      each value (not a `sh:` one)
+// dotenv:                   each path
+// sources: / generates:     each glob
+// for:                      each item of an inline list
+// cmd: [ … ]                each argv word
+// routes: hops, forward:    host, user, port, addresses
+// ```
+//
+// Everywhere else `$` is left exactly as written: a `cmd:` string, a
+// precondition's `sh:` and `confirm: show:` belong to the shell, which is the
+// only thing that knows its environment when it runs; and a `vars:` value is an
+// indirection, kept as text so it can feed a shell or a path unchanged.
+//
+// ```
+// {{.VAR}}       empty if unset
+// $VAR, ${VAR}   an error if unset; empty if set to ""
+// ${VAR:?}       an error if unset OR empty
+// ${VAR:?msg}    the same, with msg as the error
+// $$             a literal $
+// ```
+//
+// So `dir: $HOME/src` and `env: {PATH: '$PATH:/opt/bin'}` do what they say, and
+// `${TOKEN:?put TOKEN in .env}` refuses to run without one. Quoting in the YAML
+// makes no difference: `'$X'`, `"$X"` and `$X` are the same string to chore.
+// Other shell syntax (`${X:-y}`) is left as written. `$` inside `{{…}}` is the
+// template's own.
+//
+// `{{.PWD}}` and `$PWD` are the environment's `PWD`, which can be stale; for where
+// chore was run use `{{.USER_WORKING_DIR}}`, and for a path under the task's
+// directory a relative `dir:` is enough.
 
 // scope assembles the variables for one invocation.
 //
@@ -1195,7 +1234,7 @@ func (r *Runner) scope(ctx context.Context, t *chorefile.Task, args []string, ca
 	fileEnv := map[string]string{}
 	for _, f := range envFiles(r.rootOf(t), t) {
 		resolved, err := base.Push(dotenvVars).Push(fileEnv).Push(paramDefaults).
-			Push(r.CLIVars).Push(callVars).Push(argVars).Resolve(ctx, f.Env, sh)
+			Push(r.CLIVars).Push(callVars).Push(argVars).ResolveEnv(ctx, f.Env, sh)
 		if err != nil {
 			return nil, fmt.Errorf("file env: %w", err)
 		}
@@ -1210,7 +1249,7 @@ func (r *Runner) scope(ctx context.Context, t *chorefile.Task, args []string, ca
 	if err != nil {
 		return nil, fmt.Errorf("task vars: %w", err)
 	}
-	taskEnv, err := scope.PushValues(taskVars).Push(argVars).Push(callVars).Resolve(ctx, t.Env, sh)
+	taskEnv, err := scope.PushValues(taskVars).Push(argVars).Push(callVars).ResolveEnv(ctx, t.Env, sh)
 	if err != nil {
 		return nil, fmt.Errorf("task env: %w", err)
 	}
@@ -1653,7 +1692,7 @@ func (r *Runner) loadDotenv(ctx context.Context, sources []dotenvSource, base *t
 		for _, e := range src.entries {
 			optional := strings.HasPrefix(e, "?")
 			e = strings.TrimPrefix(e, "?")
-			path, err := scope.Render(e)
+			path, err := scope.Expand("dotenv path", e)
 			if err != nil {
 				return nil, fmt.Errorf("dotenv path %q: %w", e, err)
 			}
@@ -1735,7 +1774,7 @@ func (r *Runner) taskDir(t *chorefile.Task, scope *tmpl.Scope) (string, error) {
 		dir = t.File.WorkDir
 	}
 	if t.Dir != "" {
-		d, err := scope.Render(t.Dir)
+		d, err := scope.Expand("dir", t.Dir)
 		if err != nil {
 			return "", fmt.Errorf("rendering dir: %w", err)
 		}

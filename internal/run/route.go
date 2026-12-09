@@ -345,7 +345,7 @@ func (r *Runner) exportedEnv() []string {
 func renderArgv(t *chorefile.Task, scope *tmpl.Scope, argv []string) (string, error) {
 	words := make([]string, len(argv))
 	for i, w := range argv {
-		expanded, err := expandOutsideTemplates(t.Name, w, scope)
+		expanded, err := tmpl.ExpandOutsideTemplates(t.Name, w, scope.Get)
 		if err != nil {
 			return "", err
 		}
@@ -354,31 +354,4 @@ func renderArgv(t *chorefile.Task, scope *tmpl.Scope, argv []string) (string, er
 		}
 	}
 	return global.QuoteArgv(words), nil
-}
-
-func expandOutsideTemplates(where, s string, scope *tmpl.Scope) (string, error) {
-	var b strings.Builder
-	for s != "" {
-		open := strings.Index(s, "{{")
-		if open < 0 {
-			open = len(s)
-		}
-		plain, err := global.Expand(where, s[:open], scope.Get)
-		if err != nil {
-			return "", err
-		}
-		b.WriteString(plain)
-		s = s[open:]
-		if s == "" {
-			break
-		}
-		end := strings.Index(s, "}}")
-		if end < 0 {
-			b.WriteString(s)
-			break
-		}
-		b.WriteString(s[:end+2])
-		s = s[end+2:]
-	}
-	return b.String(), nil
 }
