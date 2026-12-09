@@ -36,7 +36,7 @@ Terms, one word each:
       `config.yaml`.
 - [ ] `dir:` entries — deferred, because a child named `entry.file` would make
       `global.entry` ambiguous with a nested address. It needs `parent:` first.
-- [ ] `--register <file> --as <name>` / `--unregister <name>`
+- [x] `--register <file> --as <name>` / `--unregister <name>`
 
 ## C. Group identity — alias and parent
 
@@ -69,8 +69,8 @@ Terms, one word each:
 - [x] Never without a TTY; `--yes` never answers it
 - [x] A decline is a `disabled: true` entry keyed on the resolved path
 - [x] `--register` re-opens a decline, and the strategy runs either way
-- [ ] A `register:` on a project **include** is refused (only the project's
-      own file may ask) — done; and a `global.d` file may not ask either
+- [x] A `register:` on a project **include** is refused (only the project's
+      own file may ask), and a `global.d` file may not ask either
 
 ## F. Inspection
 
@@ -84,9 +84,9 @@ Terms, one word each:
 ## G. Variables
 
 - [ ] `{{.TASK}}` is the task's own name, not its address (matches the docs already)
-- [ ] `{{.GROUP}}` is the group address
-- [ ] `{{.ADDRESS}}` is the old value of `{{.TASK}}`
-- [ ] `{{.INVOKED_AS}}` is the spelling used on the command line
+- [x] `{{.GROUP}}` is the group address
+- [x] `{{.ADDRESS}}` is the old value of `{{.TASK}}`
+- [x] `{{.INVOKED_AS}}` is the spelling used on the command line
 
 ## H. Cleanup
 
