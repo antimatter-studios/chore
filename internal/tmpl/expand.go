@@ -44,6 +44,14 @@ func ExpandDollar(where, s string, lookup Lookup) (string, error) {
 		}
 		ref, width := dollarRef(s[i+1:])
 		if ref.name == "" {
+			// Shell syntax chore does not speak (`${X:-$HOME/y}`) is copied whole,
+			// nested `$` and all: expanding the inside of something left as written
+			// would make it mean neither what the shell nor what chore would.
+			if w := braced(s[i+1:]); w > 0 {
+				b.WriteString(s[i : i+1+w])
+				i += 1 + w
+				continue
+			}
 			// A lone `$`, or one followed by something that cannot be a name. Left
 			// as written rather than guessed at.
 			b.WriteByte(c)
@@ -100,6 +108,27 @@ func dollarRef(s string) (dollar, int) {
 	return dollar{name: s[:i]}, i
 }
 
+// braced is the width of the balanced `{…}` at the start of s, or 0 if s does
+// not start with one or never closes it.
+func braced(s string) int {
+	if s == "" || s[0] != '{' {
+		return 0
+	}
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return 0
+}
+
 // dollarNames is every variable a text names with `$`, outside `{{…}}`, so a
 // block that expands `$` can order itself by those references as well.
 func dollarNames(s string) []string {
@@ -111,6 +140,13 @@ func dollarNames(s string) []string {
 			}
 			if i+1 < len(plain) && plain[i+1] == '$' {
 				i++
+				continue
+			}
+			if w := braced(plain[i+1:]); w > 0 {
+				if ref, _ := dollarRef(plain[i+1:]); ref.name != "" {
+					names = append(names, ref.name)
+				}
+				i += w
 				continue
 			}
 			if ref, w := dollarRef(plain[i+1:]); ref.name != "" {

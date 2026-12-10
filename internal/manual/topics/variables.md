@@ -146,7 +146,12 @@ routes: hops, forward:    host, user, port, addresses
 Everywhere else `$` is left exactly as written: a `cmd:` string, a
 precondition's `sh:` and `confirm: show:` belong to the shell, which is the
 only thing that knows its environment when it runs; and a `vars:` value is an
-indirection, kept as text so it can feed a shell or a path unchanged.
+indirection, kept as text so it can feed a shell unchanged.
+
+A value a template inserts is data, never expanded a second time: a secret
+from a dotenv that contains `$`, or an argument somebody typed, arrives as
+written. So `dir: '{{.SRC}}'` with `SRC: '$HOME/src'` is the literal text
+`$HOME/src`; a var meant for a path says `SRC: '{{.HOME}}/src'`.
 
 ```
 {{.VAR}}       empty if unset
