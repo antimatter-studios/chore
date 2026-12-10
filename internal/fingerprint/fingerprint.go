@@ -99,6 +99,20 @@ type Renderer interface {
 	Render(text string) (string, error)
 }
 
+// Expander is a Renderer that also expands `$VAR` in a value chore consumes
+// itself. A glob is one — chore walks it, no shell sees it — while a `status:`
+// script is the shell's, so only patterns use it.
+type Expander interface {
+	Expand(where, text string) (string, error)
+}
+
+func renderPattern(r Renderer, raw string) (string, error) {
+	if e, ok := r.(Expander); ok {
+		return e.Expand("pattern", raw)
+	}
+	return r.Render(raw)
+}
+
 // Getter looks a variable up by name. A Renderer that also implements it —
 // *tmpl.Scope does — lets a fingerprint tell two invocations of one task apart
 // by the values of the task's declared `args:`. See recordKey.
@@ -580,7 +594,7 @@ type fileRef struct {
 func expand(dir string, patterns []string, r Renderer, cacheDir string) (matched []fileRef, unmatched []string, err error) {
 	seen := make(map[string]bool)
 	for _, raw := range patterns {
-		pattern, err := r.Render(raw)
+		pattern, err := renderPattern(r, raw)
 		if err != nil {
 			return nil, nil, fmt.Errorf("pattern %q: %w", raw, err)
 		}

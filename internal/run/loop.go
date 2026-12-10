@@ -189,7 +189,7 @@ func loopItems(scope *tmpl.Scope, f *chorefile.For) ([]loopItem, error) {
 	if f.Var == "" {
 		out := make([]loopItem, 0, len(f.Items))
 		for _, raw := range f.Items {
-			v, err := scope.Render(raw)
+			v, err := scope.Expand("item", raw)
 			if err != nil {
 				return nil, err
 			}

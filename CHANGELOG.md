@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **`$VAR` works in the values chore reads itself.** `dir:`, `env:` values,
+  `dotenv:` paths, `sources:`/`generates:` globs and inline `for:` items now
+  expand `$VAR`/`${VAR}` in the task's scope, as argv words and route hops
+  already did: `dir: $HOME/src`, `env: {PATH: '$PATH:/opt/bin'}`. An unset one
+  is an error; `${VAR:?}` also refuses an empty one (`${VAR:?msg}` with your
+  message); `$$` is a literal `$`. A `cmd:` string, `sh:`, `confirm: show:` and
+  `vars:` are unchanged. **A `$` in one of those values that was meant
+  literally must now be written `$$`**, so a file relying on that should set
+  `chore_min_version` to this release. See `chore help variables`.
+
 ## v0.25.0
 
 - **Route hops can be templates.** A hop's `host:`, `user:` and `port:` are
